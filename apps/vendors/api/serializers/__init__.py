@@ -24,15 +24,65 @@ from apps.vendors.models import (
 # VendorInvitation
 # ---------------------------------------------------------------------------
 
+def _actor_display(user) -> str:
+    """Readable name for an internal user, falling back to their email."""
+    if not user:
+        return ""
+    full_name = ""
+    if hasattr(user, "get_full_name"):
+        full_name = (user.get_full_name() or "").strip()
+    return full_name or getattr(user, "email", "") or ""
+
+
 class VendorInvitationSerializer(serializers.ModelSerializer):
+    # "Invited by whom" — visible to every authenticated user (VIMS point 5).
+    invited_by_name = serializers.SerializerMethodField()
+    invited_by_email = serializers.SerializerMethodField()
+    resend_count = serializers.SerializerMethodField()
+    last_resent_at = serializers.SerializerMethodField()
+
     class Meta:
         model = VendorInvitation
         fields = [
             "id", "org", "scope_node", "invited_by",
+            "invited_by_name", "invited_by_email",
             "vendor_email", "vendor_name_hint",
             "status", "expires_at", "created_at", "updated_at",
+            "resend_count", "last_resent_at",
         ]
         read_only_fields = ["id", "status", "created_at", "updated_at"]
+
+    def get_invited_by_name(self, obj) -> str:
+        return _actor_display(obj.invited_by)
+
+    def get_invited_by_email(self, obj) -> str:
+        return getattr(obj.invited_by, "email", "") or ""
+
+    def _resend_logs(self, obj):
+        cache = self.context.setdefault("_invitation_resend_logs", {}) if self.context else {}
+        if obj.pk in cache:
+            return cache[obj.pk]
+        try:
+            from apps.audit.models import AuditLog
+            logs = list(
+                AuditLog.objects.filter(
+                    action="vendor_invitation_resent",
+                    resource_type="VendorInvitation",
+                    resource_id=obj.pk,
+                ).order_by("-created_at").values_list("created_at", flat=True)
+            )
+        except Exception:
+            logs = []
+        if isinstance(cache, dict):
+            cache[obj.pk] = logs
+        return logs
+
+    def get_resend_count(self, obj) -> int:
+        return len(self._resend_logs(obj))
+
+    def get_last_resent_at(self, obj):
+        logs = self._resend_logs(obj)
+        return logs[0] if logs else None
 
 
 class VendorInvitationCreateSerializer(serializers.ModelSerializer):
@@ -115,6 +165,16 @@ class VendorSubmissionSerializer(serializers.ModelSerializer):
     has_source_excel = serializers.SerializerMethodField()
     has_exported_excel = serializers.SerializerMethodField()
     attachments = serializers.SerializerMethodField()
+    # "Invited by whom" on the submission too (VIMS point 5).
+    invited_by_name = serializers.SerializerMethodField()
+    invited_by_email = serializers.SerializerMethodField()
+    invited_at = serializers.SerializerMethodField()
+    # Correction after a finance rejection (VIMS point 7).
+    needs_correction = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+    rejection_note = serializers.SerializerMethodField()
+    rejected_at = serializers.SerializerMethodField()
+    finance_decisions = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorOnboardingSubmission
@@ -154,8 +214,58 @@ class VendorSubmissionSerializer(serializers.ModelSerializer):
             "submitted_at", "created_at", "updated_at",
             # Supporting documents (for draft re-entry restoration)
             "attachments",
+            # Who invited this vendor
+            "invited_by_name", "invited_by_email", "invited_at",
+            # Correction after finance rejection
+            "needs_correction", "can_edit", "rejection_note", "rejected_at",
+            "finance_decisions",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_invited_by_name(self, obj) -> str:
+        return _actor_display(getattr(obj.invitation, "invited_by", None))
+
+    def get_invited_by_email(self, obj) -> str:
+        return getattr(getattr(obj.invitation, "invited_by", None), "email", "") or ""
+
+    def get_invited_at(self, obj):
+        return getattr(obj.invitation, "created_at", None)
+
+    def _latest_rejection(self, obj):
+        if not hasattr(obj, "finance_decisions"):
+            return None
+        return obj.finance_decisions.filter(decision="rejected").order_by("-acted_at").first()
+
+    def get_needs_correction(self, obj) -> bool:
+        """True while the vendor still has to fix a finance rejection."""
+        if obj.status not in ("finance_rejected", "reopened"):
+            return False
+        return self._latest_rejection(obj) is not None
+
+    def get_can_edit(self, obj) -> bool:
+        from apps.vendors.services import _EDITABLE_SUBMISSION_STATUSES
+        return obj.status in _EDITABLE_SUBMISSION_STATUSES
+
+    def get_rejection_note(self, obj) -> str:
+        decision = self._latest_rejection(obj)
+        return (decision.note or "") if decision else ""
+
+    def get_rejected_at(self, obj):
+        decision = self._latest_rejection(obj)
+        return decision.acted_at if decision else None
+
+    def get_finance_decisions(self, obj):
+        if not hasattr(obj, "finance_decisions"):
+            return []
+        return [
+            {
+                "decision": d.decision,
+                "note": d.note or "",
+                "acted_at": d.acted_at,
+                "sap_vendor_id": d.sap_vendor_id or "",
+            }
+            for d in obj.finance_decisions.order_by("-acted_at")
+        ]
 
     def get_has_source_excel(self, obj):
         import os
@@ -594,13 +704,59 @@ class VendorSubmissionRouteVendorSerializer(serializers.ModelSerializer):
 
 class PublicInvitationSerializer(serializers.ModelSerializer):
     scope_node_name = serializers.CharField(source="scope_node.name", read_only=True)
+    # So the vendor landing on their original link is told straight away that
+    # finance sent it back, and why (VIMS point 7).
+    submission_id = serializers.SerializerMethodField()
+    submission_status = serializers.SerializerMethodField()
+    needs_correction = serializers.SerializerMethodField()
+    rejection_note = serializers.SerializerMethodField()
+    rejected_at = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorInvitation
         fields = [
             "id", "vendor_email", "vendor_name_hint",
             "scope_node_name", "status",
+            "submission_id", "submission_status",
+            "needs_correction", "rejection_note", "rejected_at",
         ]
+
+    def _submission(self, obj):
+        if not hasattr(self, "_submission_cache"):
+            self._submission_cache = {}
+        if obj.pk not in self._submission_cache:
+            self._submission_cache[obj.pk] = obj.submissions.order_by("-created_at").first()
+        return self._submission_cache[obj.pk]
+
+    def _latest_rejection(self, obj):
+        submission = self._submission(obj)
+        if submission is None:
+            return None
+        return submission.finance_decisions.filter(
+            decision="rejected"
+        ).order_by("-acted_at").first()
+
+    def get_submission_id(self, obj):
+        submission = self._submission(obj)
+        return submission.pk if submission else None
+
+    def get_submission_status(self, obj) -> str:
+        submission = self._submission(obj)
+        return submission.status if submission else ""
+
+    def get_needs_correction(self, obj) -> bool:
+        submission = self._submission(obj)
+        if submission is None or submission.status not in ("finance_rejected", "reopened"):
+            return False
+        return self._latest_rejection(obj) is not None
+
+    def get_rejection_note(self, obj) -> str:
+        decision = self._latest_rejection(obj)
+        return (decision.note or "") if decision else ""
+
+    def get_rejected_at(self, obj):
+        decision = self._latest_rejection(obj)
+        return decision.acted_at if decision else None
 
 
 # ---------------------------------------------------------------------------

@@ -1148,6 +1148,44 @@ class VendorInvoiceSubmissionViewSet(ViewSet):
             status=status.HTTP_201_CREATED,
         )
 
+    @action(detail=False, methods=["get"], url_path="gst-context")
+    def gst_context_view(self, request):
+        """
+        GET /api/v1/invoices/vendor-invoice-submissions/gst-context/?vendor=<id>
+
+        Which GST components this vendor should be charging — so the submission
+        form can show CGST+SGST or IGST before anything is typed, instead of
+        only rejecting the wrong pair afterwards (VIMS point 8).
+        """
+        from apps.invoices.gst import gst_context
+        from apps.vendors.models import Vendor
+
+        vendor = None
+        vendor_id = request.query_params.get("vendor")
+        if vendor_id:
+            if not str(vendor_id).isdigit():
+                return Response(
+                    {"detail": "vendor must be a numeric ID."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            vendor = Vendor.objects.filter(pk=vendor_id).select_related(
+                "onboarding_submission", "scope_node"
+            ).first()
+            if vendor is None:
+                return Response({"detail": "Vendor not found."}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            assignment = self._get_vendor_assignment()
+            if assignment:
+                vendor = assignment.vendor
+
+        if vendor is None:
+            return Response(
+                {"detail": "A vendor is required to work out the GST treatment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(gst_context(vendor, scope_node=getattr(vendor, "scope_node", None)))
+
     @action(detail=False, methods=["get"], url_path="template/excel", permission_classes=[AllowAny])
     def template_excel(self, request):
         """GET /api/v1/vendor-invoice-submissions/template/excel/ — download .xlsx template."""

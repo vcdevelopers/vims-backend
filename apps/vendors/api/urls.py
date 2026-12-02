@@ -12,6 +12,8 @@ from apps.vendors.api.views import (
     PublicInvitationAttachView,
     PublicInvitationAttachmentDetailView,
     PublicInvitationFinalizeView,
+    PublicInvitationMsmeFormView,
+    PublicInvitationValidateView,
     PublicInvitationSubmissionView,
     PublicInvitationSubmitExcelView,
     PublicInvitationSubmitManualView,
@@ -105,6 +107,16 @@ urlpatterns = [
         "public/invitations/<str:token>/attachments/<int:attachment_id>/",
         PublicInvitationAttachmentDetailView.as_view(),
         name="public-invitation-attachment-detail",
+    ),
+    path(
+        "public/invitations/<str:token>/msme-declaration-form/",
+        PublicInvitationMsmeFormView.as_view(),
+        name="public-invitation-msme-declaration-form",
+    ),
+    path(
+        "public/invitations/<str:token>/validate/",
+        PublicInvitationValidateView.as_view(),
+        name="public-invitation-validate",
     ),
     path(
         "public/invitations/<str:token>/finalize/",

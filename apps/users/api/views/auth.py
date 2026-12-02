@@ -22,6 +22,39 @@ class LoginView(APIView):
         return Response({"user": UserSerializer(user).data, **tokens})
 
 
+class PasswordResetRequestView(APIView):
+    """
+    POST /api/v1/auth/password-reset/request/   {"email": "..."}
+
+    Self-service "forgot password" for any account, vendor or internal
+    (VIMS point 9). Always answers the same way, so it cannot be used to
+    find out which email addresses are registered.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        from apps.users.services import request_password_reset
+
+        email = (request.data.get("email") or "").strip()
+        if not email:
+            return Response(
+                {"detail": "Email address is required."},
+                status=400,
+            )
+
+        try:
+            request_password_reset(email)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+
+        return Response({
+            "detail": (
+                "If that email address has an account, a password reset link "
+                "has been sent to it."
+            )
+        })
+
+
 class EmbedLoginView(APIView):
     permission_classes = [AllowAny]
 

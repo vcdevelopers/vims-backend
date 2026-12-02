@@ -936,6 +936,18 @@ EXCEL_FIELD_MAP = {
     "tax amount": "tax_amount",
     "gst": "tax_amount",
     "gst amount": "tax_amount",
+    "cgst": "cgst_amount",
+    "cgst amount": "cgst_amount",
+    "central gst": "cgst_amount",
+    "sgst": "sgst_amount",
+    "sgst amount": "sgst_amount",
+    "state gst": "sgst_amount",
+    "utgst": "sgst_amount",
+    "utgst amount": "sgst_amount",
+    "igst": "igst_amount",
+    "igst amount": "igst_amount",
+    "integrated gst": "igst_amount",
+    "place of supply": "place_of_supply",
     "total": "total_amount",
     "grand total": "total_amount",
     "total amount": "total_amount",
@@ -2297,6 +2309,13 @@ def validate_invoice_submission(submission: VendorInvoiceSubmission) -> list[dic
     # Currency
     if not nd.get("currency"):
         errors.append({"field": "currency", "message": "Currency is required."})
+
+    # GST place-of-supply check: CGST+SGST for intra-state, IGST for inter-state
+    # (VIMS point 8).
+    from apps.invoices.gst import validate_gst_tax_type
+    errors.extend(
+        validate_gst_tax_type(nd, vendor, scope_node=getattr(submission, "scope_node", None))
+    )
 
     return errors
 

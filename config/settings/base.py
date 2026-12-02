@@ -141,3 +141,34 @@ SIMPLE_JWT = {
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
 }
+
+
+# ---------------------------------------------------------------------------
+# GST place of supply (VIMS point 8)
+# ---------------------------------------------------------------------------
+# State Horizon receives the supply in, as a GSTIN state code ("27" is
+# Maharashtra) or a state name. Vendors registered in this state must charge
+# CGST + SGST; everyone else must charge IGST.
+# OFF by default: the place of supply has not been confirmed yet, so the check
+# must not reject anything in production. Set GST_TAX_TYPE_VALIDATION=True once
+# GST_HOME_STATE_CODE below is confirmed correct.
+GST_TAX_TYPE_VALIDATION = config("GST_TAX_TYPE_VALIDATION", default=False, cast=bool)
+
+GST_HOME_STATE_CODE = config("GST_HOME_STATE_CODE", default="27")
+
+# Optional per-entity override when Horizon entities are registered in more
+# than one state. JSON object of {scope node code: GST state code}, e.g.
+#   GST_SCOPE_NODE_STATE_CODES={"HIP-BLR": "29", "HIP-CHN": "33"}
+def _load_gst_scope_state_codes():
+    import json
+    raw = config("GST_SCOPE_NODE_STATE_CODES", default="")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+GST_SCOPE_NODE_STATE_CODES = _load_gst_scope_state_codes()

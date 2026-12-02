@@ -7,6 +7,7 @@ from apps.users.api.views.auth import (
     LoginView,
     MeView,
     PasswordResetConfirmView,
+    PasswordResetRequestView,
     PasswordResetValidateView,
 )
 from apps.users.api.views.users import UserViewSet
@@ -17,6 +18,11 @@ auth_urlpatterns = [
     path("auth/embed-login/", EmbedLoginView.as_view(), name="auth-embed-login"),
     path("auth/refresh/", TokenRefreshView.as_view(), name="auth-refresh"),
     path("auth/me/", MeView.as_view(), name="auth-me"),
+    path(
+        "auth/password-reset/request/",
+        PasswordResetRequestView.as_view(),
+        name="auth-password-reset-request",
+    ),
     path(
         "auth/password-reset/<str:uid>/<str:token>/",
         PasswordResetValidateView.as_view(),

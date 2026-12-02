@@ -56,6 +56,19 @@ class InvitationNotFoundError(ValueError):
     """No invitation found for this token (or it was cancelled)."""
 
 
+class InvitationStateError(ValueError):
+    """Invitation is in the wrong state for the requested operation."""
+
+
+class MissingRequiredFieldsError(ValueError):
+    """Mandatory onboarding details are missing (VIMS points 2 and 4)."""
+
+    def __init__(self, message, missing_fields=None, missing_attachments=None):
+        super().__init__(message)
+        self.missing_fields = missing_fields or []
+        self.missing_attachments = missing_attachments or []
+
+
 class SubmissionStateError(ValueError):
     """Submission is in the wrong state for the requested operation."""
 
@@ -1302,6 +1315,12 @@ def get_required_attachment_types(submission: VendorOnboardingSubmission) -> tup
     )
 
     required = list(REQUIRED_VENDOR_ATTACHMENT_DOCUMENT_TYPES)
+
+    # VIMS point 4: only ask for the GST certificate when the vendor said on
+    # the first page that they are GST registered.
+    if submission.normalized_gst_registered is False and "gst_certificate" in required:
+        required.remove("gst_certificate")
+
     if submission.normalized_msme_registered:
         required.extend(REQUIRED_MSME_ATTACHMENT_DOCUMENT_TYPES)
     return tuple(required)
@@ -2102,6 +2121,67 @@ def update_invitation_email(
     return invitation
 
 
+def resend_vendor_invitation(invitation: VendorInvitation, actor=None) -> dict:
+    """
+    Re-send the vendor onboarding invitation email for an invitation that is
+    still awaiting the vendor (PENDING / OPENED).
+
+    Used when the vendor says they never received the original invite. The
+    onboarding token is NOT regenerated, so any link the vendor may already
+    have keeps working.
+
+    Returns a small dict describing the resend so the caller can surface it.
+    Raises InvitationStateError when the invitation is not resendable.
+    """
+    resendable = (InvitationStatus.PENDING, InvitationStatus.OPENED)
+    if invitation.status not in resendable:
+        raise InvitationStateError(
+            f"Invitation is {invitation.get_status_display()}; "
+            "only pending or opened invitations can be resent."
+        )
+    if invitation.is_expired():
+        raise InvitationStateError(
+            "This invitation has expired. Extend the expiry date before resending."
+        )
+
+    _send_invitation_email(invitation, invitation.invited_by or actor)
+
+    sent_at = timezone.now()
+    _build_audit_log(
+        user=actor,
+        action="vendor_invitation_resent",
+        resource_type="VendorInvitation",
+        resource_id=invitation.pk,
+        metadata={
+            "vendor_email": invitation.vendor_email,
+            "status": invitation.status,
+            "resent_at": sent_at.isoformat(),
+            "originally_invited_by": (
+                invitation.invited_by.get_full_name().strip() or invitation.invited_by.email
+                if invitation.invited_by else None
+            ),
+        },
+    )
+    return {
+        "vendor_email": invitation.vendor_email,
+        "resent_at": sent_at,
+        "resend_count": resend_count_for_invitation(invitation.pk),
+    }
+
+
+def resend_count_for_invitation(invitation_id: int) -> int:
+    """How many times this invitation has been resent (derived from the audit log)."""
+    try:
+        from apps.audit.models import AuditLog
+        return AuditLog.objects.filter(
+            action="vendor_invitation_resent",
+            resource_type="VendorInvitation",
+            resource_id=invitation_id,
+        ).count()
+    except Exception:
+        return 0
+
+
 @transaction.atomic
 def update_submission_email(
     submission: VendorOnboardingSubmission,
@@ -2506,14 +2586,16 @@ def finalize_submission(
             f"Submission {submission.pk} is in '{submission.status}' — cannot finalize."
         )
 
-    if not submission.normalized_vendor_name:
-        raise ValueError("vendor_name is required before finalizing.")
-    if not submission.normalized_email:
-        raise ValueError("email is required before finalizing.")
-    missing_attachments = get_missing_required_attachment_labels(submission)
-    if missing_attachments:
-        raise ValueError(
-            "Required attachments missing: " + ", ".join(missing_attachments)
+    # VIMS points 2 and 4: enforce every mandatory field, not just name/email,
+    # using the same rules the form checks before it lets the vendor continue.
+    from apps.vendors.required_fields import validate_submission_completeness
+
+    completeness = validate_submission_completeness(submission)
+    if not completeness["is_complete"]:
+        raise MissingRequiredFieldsError(
+            completeness["message"],
+            missing_fields=completeness["missing_fields"],
+            missing_attachments=completeness["missing_attachments"],
         )
 
     # Trigger auto-finance transition (sets status, creates tokens, sends emails)
@@ -2524,12 +2606,20 @@ def finalize_submission(
         status=InvitationStatus.SUBMITTED,
     )
 
+    # A submission finance had already sent back is a correction, not a first
+    # submission — record it as such so the trail reads correctly (point 7).
+    was_rejected = submission.finance_decisions.filter(decision="rejected").exists()
     _build_audit_log(
         user=submitted_by,
-        action="vendor_submission_finalized",
+        action="vendor_submission_resubmitted" if was_rejected else "vendor_submission_finalized",
         resource_type="VendorOnboardingSubmission",
         resource_id=submission.pk,
-        metadata={},
+        metadata={
+            "correction_of_rejection": was_rejected,
+            "rejection_count": submission.finance_decisions.filter(
+                decision="rejected"
+            ).count(),
+        } if was_rejected else {},
     )
 
     return submission
@@ -2967,3 +3057,169 @@ def _lift_vendor_profile_hold(vendor: Vendor, extra_update_fields: list = None) 
     if extra_update_fields:
         fields = list(set(fields) | set(extra_update_fields))
     vendor.save(update_fields=fields)
+
+
+# ---------------------------------------------------------------------------
+# Vendor portal password resets (VIMS point 9)
+# ---------------------------------------------------------------------------
+
+def _vendor_password_reset_url(user) -> str:
+    """Build the vendor portal reset link for a portal user."""
+    from django.contrib.auth.tokens import default_token_generator
+    from django.utils.http import urlsafe_base64_encode
+    from django.utils.encoding import force_bytes
+
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+    base_url = (
+        getattr(settings, "VENDOR_PORTAL_BASE_URL", "")
+        or getattr(settings, "FUND_FLOW_BASE_URL", "http://localhost:5173")
+    ).rstrip("/")
+    return f"{base_url}/password-reset/{uid}/{token}"
+
+
+def get_vendor_portal_users(vendor_ids=None, include_inactive: bool = False):
+    """
+    Portal users that belong to a vendor, i.e. everyone who can log into the
+    vendor portal. Optionally narrowed to specific vendors.
+    """
+    from apps.vendors.models import UserVendorAssignment
+
+    assignments = UserVendorAssignment.objects.filter(is_active=True).select_related(
+        "user", "vendor"
+    )
+    if vendor_ids:
+        assignments = assignments.filter(vendor_id__in=vendor_ids)
+    if not include_inactive:
+        assignments = assignments.filter(user__is_active=True)
+    return assignments.order_by("vendor__vendor_name", "user__email")
+
+
+def send_vendor_password_reset(user, vendor=None, requested_by=None) -> None:
+    """Send one vendor portal password reset email and record it."""
+    from apps.vendors.email import send_vendor_password_reset_email
+
+    if not user.email:
+        raise ValueError("Portal user has no email address.")
+
+    display_name = (user.get_full_name() or "").strip()
+    if not display_name and vendor is not None:
+        display_name = vendor.vendor_name or ""
+
+    send_vendor_password_reset_email(
+        vendor_email=user.email,
+        vendor_name=display_name or user.email,
+        reset_url=_vendor_password_reset_url(user),
+    )
+
+    _build_audit_log(
+        user=requested_by,
+        action="vendor_password_reset_sent",
+        resource_type="Vendor",
+        resource_id=getattr(vendor, "pk", None),
+        metadata={
+            "target_email": user.email,
+            "target_user_id": user.pk,
+            "vendor_name": getattr(vendor, "vendor_name", ""),
+        },
+    )
+
+
+def send_password_reset_to_all_vendors(
+    requested_by=None,
+    vendor_ids=None,
+    include_inactive: bool = False,
+    dry_run: bool = False,
+) -> dict:
+    """
+    Send a password reset email to every vendor portal user (VIMS point 9).
+
+    One vendor can have more than one portal user, so this works per user and
+    reports per vendor. A send that fails for one vendor never stops the rest —
+    failures come back in the result so they can be retried.
+    """
+    assignments = get_vendor_portal_users(
+        vendor_ids=vendor_ids, include_inactive=include_inactive
+    )
+
+    recipients, skipped = [], []
+    seen_user_ids = set()
+    for assignment in assignments:
+        user = assignment.user
+        if user.pk in seen_user_ids:
+            continue
+        seen_user_ids.add(user.pk)
+        if not user.email:
+            skipped.append({
+                "vendor_id": assignment.vendor_id,
+                "vendor_name": assignment.vendor.vendor_name,
+                "user_id": user.pk,
+                "reason": "Portal user has no email address.",
+            })
+            continue
+        recipients.append(assignment)
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "total_recipients": len(recipients),
+            "sent": 0,
+            "failed": 0,
+            "skipped": len(skipped),
+            "skipped_details": skipped,
+            "recipients": [
+                {
+                    "vendor_id": a.vendor_id,
+                    "vendor_name": a.vendor.vendor_name,
+                    "email": a.user.email,
+                }
+                for a in recipients
+            ],
+        }
+
+    sent, failed = [], []
+    for assignment in recipients:
+        try:
+            send_vendor_password_reset(
+                assignment.user, vendor=assignment.vendor, requested_by=requested_by
+            )
+            sent.append({
+                "vendor_id": assignment.vendor_id,
+                "vendor_name": assignment.vendor.vendor_name,
+                "email": assignment.user.email,
+            })
+        except Exception as exc:
+            _logger.exception(
+                "Vendor password reset failed for user_id=%s vendor_id=%s",
+                assignment.user_id, assignment.vendor_id,
+            )
+            failed.append({
+                "vendor_id": assignment.vendor_id,
+                "vendor_name": assignment.vendor.vendor_name,
+                "email": assignment.user.email,
+                "error": str(exc),
+            })
+
+    _build_audit_log(
+        user=requested_by,
+        action="vendor_password_reset_bulk_sent",
+        resource_type="Vendor",
+        resource_id=None,
+        metadata={
+            "sent": len(sent),
+            "failed": len(failed),
+            "skipped": len(skipped),
+            "scoped_to_vendor_ids": list(vendor_ids) if vendor_ids else None,
+        },
+    )
+
+    return {
+        "dry_run": False,
+        "total_recipients": len(recipients),
+        "sent": len(sent),
+        "failed": len(failed),
+        "skipped": len(skipped),
+        "sent_details": sent,
+        "failed_details": failed,
+        "skipped_details": skipped,
+    }

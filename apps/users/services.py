@@ -64,3 +64,50 @@ def send_password_reset_for_user(*, target_user, requested_by) -> dict:
     )
 
     return {"email": target_user.email}
+
+
+def request_password_reset(email: str) -> dict:
+    """
+    Self-service "forgot password" (VIMS point 9).
+
+    Anyone with an account can ask for a reset link — vendors included, who
+    previously had no way to recover an account at all.
+
+    The result never reveals whether an address is registered: an unknown or
+    inactive address returns the same shape as a successful request, so the
+    endpoint cannot be used to enumerate users. Whether a mail actually went
+    out is reported only in ``sent``, which the view does not pass on.
+    """
+    cleaned = (email or "").strip().lower()
+    if not cleaned:
+        raise ValueError("Email address is required.")
+
+    user = User.objects.filter(email__iexact=cleaned, is_active=True).first()
+    if user is None:
+        return {"sent": False, "reason": "no_active_user"}
+
+    is_vendor_user = user.vendor_assignments.filter(is_active=True).exists()
+
+    try:
+        if is_vendor_user:
+            from apps.vendors.services import send_vendor_password_reset
+
+            assignment = user.vendor_assignments.filter(
+                is_active=True
+            ).select_related("vendor").first()
+            send_vendor_password_reset(
+                user,
+                vendor=assignment.vendor if assignment else None,
+                requested_by=None,
+            )
+        else:
+            send_password_reset_for_user(target_user=user, requested_by=None)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "Self-service password reset failed for user_id=%s", user.pk
+        )
+        return {"sent": False, "reason": "send_failed"}
+
+    return {"sent": True, "is_vendor_user": is_vendor_user}

@@ -1,0 +1,558 @@
+"""
+Tests for the December 2026 VIMS feedback points.
+
+  1 — onboarding email wording
+  3 — resend invitation email
+  4 — government details chosen on page 1 drive page 2's mandatory fields
+  5 — "invited by whom" and activity logs visible to all authenticated users
+  6 — printable MSME declaration form
+  7 — correct and resubmit after a finance rejection
+  8 — CGST/SGST vs IGST place-of-supply check
+  9 — password reset for vendors (bulk and self-service)
+"""
+from unittest.mock import patch
+
+import pytest
+from rest_framework.test import APIClient
+
+from apps.access.models import Role, UserRoleAssignment
+from apps.audit.models import AuditLog
+from apps.core.models import NodeType, Organization, ScopeNode
+from apps.users.models import User
+from apps.vendors.models import (
+    InvitationStatus,
+    SubmissionStatus,
+    UserVendorAssignment,
+    Vendor,
+    VendorFinanceDecision,
+)
+from apps.vendors.services import (
+    InvitationStateError,
+    create_vendor_invitation,
+    create_or_update_submission_from_manual,
+    resend_vendor_invitation,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def org(db):
+    return Organization.objects.create(name="Feedback Org", code="fb-org")
+
+
+@pytest.fixture
+def entity(org):
+    company = ScopeNode.objects.create(
+        org=org, parent=None, name="HQ", code="fb-hq",
+        node_type=NodeType.COMPANY, path="/fb-org/fb-hq", depth=0, is_active=True,
+    )
+    return ScopeNode.objects.create(
+        org=org, parent=company, name="Entity", code="fb-ea",
+        node_type=NodeType.ENTITY, path="/fb-org/fb-hq/fb-ea", depth=1, is_active=True,
+    )
+
+
+@pytest.fixture
+def staff_user(db, entity):
+    user = User.objects.create_user(email="marketing@hiparks.com", password="pass")
+    role, _ = Role.objects.get_or_create(
+        name="Marketing", code="fb-marketing", org=entity.org,
+        defaults={"name": "Marketing"},
+    )
+    UserRoleAssignment.objects.create(user=user, role=role, scope_node=entity)
+    return user
+
+
+@pytest.fixture
+def client_auth(staff_user):
+    client = APIClient()
+    client.force_authenticate(user=staff_user)
+    return client
+
+
+@pytest.fixture
+def invitation(org, entity, staff_user):
+    with patch("apps.vendors.email.send_vendor_invitation_email"):
+        return create_vendor_invitation(
+            org=org, scope_node=entity,
+            vendor_email="vendor@example.com",
+            invited_by=staff_user,
+            vendor_name_hint="Example Traders",
+        )
+
+
+#: A payload that satisfies every mandatory rule.
+COMPLETE_PAYLOAD = {
+    "vendor_name": "Example Traders",
+    "vendor_type": "supplier",
+    "email": "vendor@example.com",
+    "phone": "9000000000",
+    "address_line1": "100 Example Street",
+    "city": "Pune",
+    "state": "Maharashtra",
+    "country": "India",
+    "pincode": "411001",
+    "pan": "ABCDE1234F",
+    "bank_name": "ICICI Bank",
+    "account_number": "9876543210",
+    "ifsc": "ICIC0001234",
+    "beneficiary_name": "Example Traders",
+    "gst_registered": False,
+    "msme_registered": False,
+}
+
+
+# ---------------------------------------------------------------------------
+# Point 1 — onboarding email wording
+# ---------------------------------------------------------------------------
+
+class TestPoint1EmailWording:
+    def test_invitation_email_drops_your_and_representative(self):
+        import apps.vendors.email as email_module
+
+        captured = {}
+
+        class FakeMessage:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+                self.content_subtype = ""
+
+            def send(self, fail_silently=False):
+                captured["sent"] = True
+
+        with patch.object(email_module, "EmailMessage", FakeMessage):
+            email_module.send_vendor_invitation_email(
+                vendor_email="vendor@example.com",
+                vendor_name_hint="Example Traders",
+                onboarding_url="https://vims.example/onboard/abc",
+                invited_by_name="Sanket Patil",
+            )
+
+        body = captured["body"]
+        assert "please contact Sanket Patil." in body
+        assert "contact your Sanket Patil representative" not in body
+        assert "representative" not in body
+
+
+# ---------------------------------------------------------------------------
+# Point 3 — resend invitation
+# ---------------------------------------------------------------------------
+
+class TestPoint3ResendInvitation:
+    def test_resend_sends_email_and_keeps_token(self, invitation, staff_user):
+        original_token = invitation.token
+        with patch("apps.vendors.email.send_vendor_invitation_email") as send:
+            result = resend_vendor_invitation(invitation, actor=staff_user)
+        assert send.call_count == 1
+        invitation.refresh_from_db()
+        assert invitation.token == original_token, "resend must not invalidate the vendor's link"
+        assert result["resend_count"] == 1
+
+    def test_resend_is_audited(self, invitation, staff_user):
+        with patch("apps.vendors.email.send_vendor_invitation_email"):
+            resend_vendor_invitation(invitation, actor=staff_user)
+        assert AuditLog.objects.filter(
+            action="vendor_invitation_resent",
+            resource_type="VendorInvitation",
+            resource_id=invitation.pk,
+        ).exists()
+
+    def test_cannot_resend_cancelled_invitation(self, invitation, staff_user):
+        invitation.status = InvitationStatus.CANCELLED
+        invitation.save(update_fields=["status"])
+        with pytest.raises(InvitationStateError):
+            resend_vendor_invitation(invitation, actor=staff_user)
+
+    def test_resend_endpoint(self, client_auth, invitation):
+        with patch("apps.vendors.email.send_vendor_invitation_email"):
+            response = client_auth.post(
+                f"/api/v1/vendors/invitations/{invitation.pk}/resend/"
+            )
+        assert response.status_code == 200, response.data
+        assert response.data["resend_count"] == 1
+        assert "vendor@example.com" in response.data["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Point 4 — page-1 answers drive page-2 mandatory fields
+# ---------------------------------------------------------------------------
+
+class TestPoint4ConditionalMandatoryFields:
+    def _submission(self, invitation, **overrides):
+        payload = dict(COMPLETE_PAYLOAD)
+        payload.update(overrides)
+        return create_or_update_submission_from_manual(invitation, payload, finalize=False)
+
+    def test_gstin_not_required_when_not_gst_registered(self, invitation):
+        from apps.vendors.required_fields import missing_required_fields
+
+        submission = self._submission(invitation, gst_registered=False)
+        labels = [m["label"] for m in missing_required_fields(submission)]
+        assert "GSTIN" not in labels
+
+    def test_gstin_required_when_gst_registered(self, invitation):
+        from apps.vendors.required_fields import missing_required_fields
+
+        submission = self._submission(invitation, gst_registered=True, gstin="")
+        labels = [m["label"] for m in missing_required_fields(submission)]
+        assert "GSTIN" in labels
+
+    def test_msme_fields_required_only_when_msme_registered(self, invitation):
+        from apps.vendors.required_fields import missing_required_fields
+
+        off = self._submission(invitation, msme_registered=False)
+        assert "MSME / Udyam Registration Number" not in [
+            m["label"] for m in missing_required_fields(off)
+        ]
+
+        on = self._submission(
+            invitation, msme_registered=True, msme_registration_number=""
+        )
+        labels = [m["label"] for m in missing_required_fields(on)]
+        assert "MSME / Udyam Registration Number" in labels
+
+    def test_gst_certificate_not_required_when_not_gst_registered(self, invitation):
+        from apps.vendors.services import get_required_attachment_types
+
+        submission = self._submission(invitation, gst_registered=False)
+        assert "gst_certificate" not in get_required_attachment_types(submission)
+
+    def test_missing_field_blocks_finalize(self, invitation):
+        from apps.vendors.services import MissingRequiredFieldsError, finalize_submission
+
+        submission = self._submission(invitation, phone="")
+        with pytest.raises(MissingRequiredFieldsError) as exc:
+            finalize_submission(submission)
+        assert any(m["label"] == "Phone Number" for m in exc.value.missing_fields)
+
+    def test_validate_endpoint_lists_what_is_missing(self, invitation):
+        self._submission(invitation, phone="", city="")
+        client = APIClient()
+        response = client.get(
+            f"/api/v1/vendors/public/invitations/{invitation.token}/validate/"
+        )
+        assert response.status_code == 200, response.data
+        assert response.data["is_complete"] is False
+        labels = [m["label"] for m in response.data["missing_fields"]]
+        assert "Phone Number" in labels and "City" in labels
+
+
+# ---------------------------------------------------------------------------
+# Point 5 — invited-by and activity logs visible to everyone
+# ---------------------------------------------------------------------------
+
+class TestPoint5InvitedByVisible:
+    def test_invitation_payload_names_the_inviter(self, client_auth, invitation):
+        response = client_auth.get(f"/api/v1/vendors/invitations/{invitation.pk}/")
+        assert response.status_code == 200
+        assert response.data["invited_by_email"] == "marketing@hiparks.com"
+        assert response.data["resend_count"] == 0
+
+    def test_audit_log_endpoint_open_to_any_authenticated_user(self, db, invitation):
+        plain_user = User.objects.create_user(email="anyone@hiparks.com", password="pass")
+        client = APIClient()
+        client.force_authenticate(user=plain_user)
+        response = client.get(
+            "/api/v1/audit/logs/",
+            {"resource_type": "VendorInvitation", "resource_id": invitation.pk},
+        )
+        assert response.status_code == 200, response.data
+        actions = [row["action"] for row in response.data["results"]]
+        assert "vendor_invitation_created" in actions
+
+    def test_audit_log_requires_authentication(self, db):
+        assert APIClient().get("/api/v1/audit/logs/").status_code in (401, 403)
+
+    def test_audit_logs_carry_readable_labels(self, db, invitation, staff_user):
+        client = APIClient()
+        client.force_authenticate(user=staff_user)
+        response = client.get(
+            "/api/v1/audit/logs/",
+            {"resource_type": "VendorInvitation", "resource_id": invitation.pk},
+        )
+        labels = [row["action_label"] for row in response.data["results"]]
+        assert "Vendor invited" in labels
+
+
+# ---------------------------------------------------------------------------
+# Point 6 — printable MSME declaration form
+# ---------------------------------------------------------------------------
+
+class TestPoint6MsmeForm:
+    def test_form_is_a_pdf(self):
+        from apps.vendors.msme_forms import generate_msme_declaration_form
+
+        response = generate_msme_declaration_form()
+        assert response["Content-Type"] == "application/pdf"
+        assert response.content.startswith(b"%PDF-")
+
+    def test_generated_form_passes_the_upload_validator(self):
+        """Print, sign, scan, upload — the form must survive its own check."""
+        from apps.vendors.msme_forms import generate_msme_declaration_form
+        from apps.vendors.services import _extract_pdf_text, _looks_like_msme_declaration
+
+        pdf = generate_msme_declaration_form().content
+        assert _looks_like_msme_declaration(_extract_pdf_text(pdf))
+
+    def test_form_is_prefilled_from_the_submission(self, invitation):
+        from apps.vendors.msme_forms import generate_msme_declaration_form
+        from apps.vendors.services import _extract_pdf_text
+
+        payload = dict(COMPLETE_PAYLOAD)
+        payload.update({
+            "msme_registered": True,
+            "msme_registration_number": "UDYAM-MH-01-1234567",
+            "msme_enterprise_type": "Micro",
+        })
+        submission = create_or_update_submission_from_manual(
+            invitation, payload, finalize=False
+        )
+        text = _extract_pdf_text(
+            generate_msme_declaration_form(submission=submission).content
+        )
+        assert "UDYAM-MH-01-1234567" in text
+        assert "Example Traders" in text
+
+    def test_public_endpoint_serves_the_form(self, invitation):
+        client = APIClient()
+        response = client.get(
+            f"/api/v1/vendors/public/invitations/{invitation.token}/msme-declaration-form/"
+        )
+        assert response.status_code == 200
+        assert response["Content-Type"] == "application/pdf"
+
+
+# ---------------------------------------------------------------------------
+# Point 7 — correct and resubmit after a finance rejection
+# ---------------------------------------------------------------------------
+
+class TestPoint7CorrectAndResubmit:
+    @pytest.fixture
+    def rejected(self, invitation):
+        from django.utils import timezone
+
+        submission = create_or_update_submission_from_manual(
+            invitation, dict(COMPLETE_PAYLOAD), finalize=False
+        )
+        submission.status = SubmissionStatus.REOPENED
+        submission.save(update_fields=["status"])
+        VendorFinanceDecision.objects.create(
+            submission=submission,
+            decision="rejected",
+            note="Bank account number does not match the cancelled cheque.",
+            acted_at=timezone.now(),
+        )
+        return submission
+
+    def test_vendor_sees_the_rejection_reason_on_their_link(self, invitation, rejected):
+        client = APIClient()
+        response = client.get(f"/api/v1/vendors/public/invitations/{invitation.token}/")
+        assert response.status_code == 200, response.data
+        assert response.data["needs_correction"] is True
+        assert "cancelled cheque" in response.data["rejection_note"]
+
+    def test_previous_answers_are_still_there_to_correct(self, invitation, rejected):
+        client = APIClient()
+        response = client.get(
+            f"/api/v1/vendors/public/invitations/{invitation.token}/submission/"
+        )
+        assert response.status_code == 200
+        # Nothing to re-enter: the earlier details come back with the rejection.
+        assert response.data["normalized_vendor_name"] == "Example Traders"
+        assert response.data["normalized_ifsc"] == "ICIC0001234"
+        assert response.data["can_edit"] is True
+        assert "cancelled cheque" in response.data["rejection_note"]
+
+    def test_resubmission_is_logged_as_a_correction(self, invitation, rejected):
+        from apps.vendors.models import VendorAttachment
+        from apps.vendors.services import (
+            finalize_submission,
+            get_required_attachment_types,
+        )
+
+        # Upload whatever the submission still needs, so finalize gets past
+        # the document check and we are testing the audit entry itself.
+        for doc_type in get_required_attachment_types(rejected):
+            VendorAttachment.objects.create(
+                submission=rejected,
+                document_type=doc_type,
+                title=doc_type.replace("_", " ").title(),
+                file_name=f"{doc_type}.pdf",
+            )
+
+        with patch("apps.vendors.services._start_finance_review"):
+            finalize_submission(rejected)
+        log = AuditLog.objects.filter(
+            action="vendor_submission_resubmitted",
+            resource_id=rejected.pk,
+        ).first()
+        assert log is not None
+        assert log.metadata["correction_of_rejection"] is True
+
+
+# ---------------------------------------------------------------------------
+# Point 8 — CGST/SGST vs IGST
+# ---------------------------------------------------------------------------
+
+class TestPoint8GstPlaceOfSupply:
+    class FakeVendor:
+        onboarding_submission = None
+
+        def __init__(self, gstin="", state="", region=""):
+            self.gstin, self.state, self.region = gstin, state, region
+
+    @pytest.fixture(autouse=True)
+    def enable_check(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = True
+        settings.GST_HOME_STATE_CODE = "27"  # Maharashtra
+
+    def test_dormant_unless_enabled(self, settings):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        settings.GST_TAX_TYPE_VALIDATION = False
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
+        assert validate_gst_tax_type({"cgst_amount": 10, "sgst_amount": 10}, vendor) == []
+
+    def test_bangalore_vendor_charging_cgst_sgst_is_flagged(self):
+        """The example from the brief."""
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")  # Karnataka
+        errors = validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        assert len(errors) == 1
+        assert "IGST applies" in errors[0]["message"]
+        assert "Karnataka" in errors[0]["message"]
+
+    def test_bangalore_vendor_charging_igst_is_accepted(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
+        assert validate_gst_tax_type({"igst_amount": 1800}, vendor) == []
+
+    def test_maharashtra_vendor_charging_igst_is_flagged(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
+        errors = validate_gst_tax_type({"igst_amount": 1800}, vendor)
+        assert len(errors) == 1
+        assert "CGST and SGST apply" in errors[0]["message"]
+
+    def test_maharashtra_vendor_charging_cgst_sgst_is_accepted(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
+        assert validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
+
+    def test_igst_together_with_cgst_is_rejected(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
+        errors = validate_gst_tax_type(
+            {"igst_amount": 10, "cgst_amount": 5, "sgst_amount": 5}, vendor
+        )
+        assert "cannot carry IGST together with CGST/SGST" in errors[0]["message"]
+
+    def test_cgst_without_sgst_is_flagged(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
+        errors = validate_gst_tax_type({"cgst_amount": 900}, vendor)
+        assert any("SGST is missing" in e["message"] for e in errors)
+
+    def test_state_falls_back_to_city_name_when_gstin_absent(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(state="Bangalore")
+        errors = validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        assert any("IGST applies" in e["message"] for e in errors)
+
+    def test_unknown_vendor_state_never_blocks(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor()
+        assert validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
+
+    def test_legacy_single_tax_amount_is_untouched(self):
+        from apps.invoices.gst import validate_gst_tax_type
+
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
+        assert validate_gst_tax_type({"tax_amount": 1800}, vendor) == []
+
+
+# ---------------------------------------------------------------------------
+# Point 9 — vendor password resets
+# ---------------------------------------------------------------------------
+
+class TestPoint9PasswordReset:
+    @pytest.fixture
+    def vendor_with_portal_user(self, org, entity):
+        vendor = Vendor.objects.create(
+            org=org, scope_node=entity, vendor_name="Example Traders",
+            email="vendor@example.com",
+        )
+        user = User.objects.create_user(email="vendor@example.com", password="pass")
+        UserVendorAssignment.objects.create(user=user, vendor=vendor, is_active=True)
+        return vendor, user
+
+    def test_bulk_dry_run_sends_nothing(self, vendor_with_portal_user):
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        with patch("apps.vendors.email.send_vendor_password_reset_email") as send:
+            result = send_password_reset_to_all_vendors(dry_run=True)
+        send.assert_not_called()
+        assert result["total_recipients"] == 1
+        assert result["sent"] == 0
+
+    def test_bulk_send_reaches_every_vendor(self, vendor_with_portal_user):
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        with patch("apps.vendors.email.send_vendor_password_reset_email") as send:
+            result = send_password_reset_to_all_vendors()
+        assert send.call_count == 1
+        assert result["sent"] == 1 and result["failed"] == 0
+
+    def test_one_failure_does_not_stop_the_rest(self, org, entity, vendor_with_portal_user):
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        second = Vendor.objects.create(
+            org=org, scope_node=entity, vendor_name="Second Vendor",
+            email="second@example.com",
+        )
+        other = User.objects.create_user(email="second@example.com", password="pass")
+        UserVendorAssignment.objects.create(user=other, vendor=second, is_active=True)
+
+        with patch(
+            "apps.vendors.email.send_vendor_password_reset_email",
+            side_effect=[Exception("smtp down"), None],
+        ):
+            result = send_password_reset_to_all_vendors()
+        assert result["sent"] == 1 and result["failed"] == 1
+
+    def test_self_service_request_emails_a_vendor(self, vendor_with_portal_user):
+        client = APIClient()
+        with patch("apps.vendors.email.send_vendor_password_reset_email") as send:
+            response = client.post(
+                "/api/v1/auth/password-reset/request/",
+                {"email": "vendor@example.com"},
+                format="json",
+            )
+        assert response.status_code == 200
+        assert send.call_count == 1
+
+    def test_self_service_does_not_reveal_unknown_addresses(self, db):
+        client = APIClient()
+        known = client.post(
+            "/api/v1/auth/password-reset/request/",
+            {"email": "nobody@example.com"}, format="json",
+        )
+        assert known.status_code == 200
+        assert "If that email address has an account" in known.data["detail"]
+
+    def test_self_service_requires_an_email(self, db):
+        response = APIClient().post(
+            "/api/v1/auth/password-reset/request/", {}, format="json"
+        )
+        assert response.status_code == 400

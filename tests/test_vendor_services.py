@@ -398,18 +398,32 @@ class TestFinalizeSubmission:
         assert finalized.finance_tokens.exists(), "finance tokens must be created"
 
     def test_finalize_requires_vendor_name(self, invitation):
+        from apps.vendors.services import MissingRequiredFieldsError
+
         sub = create_or_update_submission_from_manual(
             invitation, {"email": "a@a.com"}
         )
-        with pytest.raises(ValueError, match="vendor_name"):
+        with pytest.raises(MissingRequiredFieldsError) as exc:
             finalize_submission(sub)
+        assert any(
+            item["field"] == "normalized_vendor_name"
+            for item in exc.value.missing_fields
+        )
 
-    def test_finalize_requires_email(self, invitation):
+    def test_finalize_email_comes_from_the_invitation(self, invitation):
+        """Email is always taken from the invitation, so it is never missing."""
+        from apps.vendors.services import MissingRequiredFieldsError
+
         sub = create_or_update_submission_from_manual(
             invitation, {"vendor_name": "Corp"}
         )
-        with pytest.raises(ValueError, match="email"):
+        assert sub.normalized_email == invitation.vendor_email
+
+        with pytest.raises(MissingRequiredFieldsError) as exc:
             finalize_submission(sub)
+        missing = {item["field"] for item in exc.value.missing_fields}
+        assert "normalized_email" not in missing
+        assert "normalized_phone" in missing
 
     def test_finalize_already_finalized_raises(self, invitation, manual_payload):
         """Cannot finalize a submission that has already been finalized."""

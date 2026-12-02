@@ -26,6 +26,8 @@ from apps.vendors.services import (
     FinanceTokenError,
     InvitationExpiredError,
     InvitationNotFoundError,
+    InvitationStateError,
+    MissingRequiredFieldsError,
     POMandate,
     SubmissionStateError,
     VendorStateError,
@@ -43,6 +45,7 @@ from apps.vendors.services import (
     reject_vendor_submission_finance,
     remove_submission_attachment,
     reopen_submission,
+    resend_vendor_invitation,
     send_submission_to_finance,
     update_invitation_email,
     update_submission_email,
@@ -169,6 +172,38 @@ class VendorInvitationViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(VendorInvitationSerializer(updated).data)
 
+    @action(detail=True, methods=["post"], url_path="resend")
+    def resend(self, request, pk=None):
+        """
+        POST /api/v1/vendors/invitations/{id}/resend/
+
+        Re-send the onboarding invitation email when the vendor says it never
+        arrived. Keeps the original token, so an existing link stays valid.
+        """
+        invitation = self.get_object()
+        if err := user_can_act_on_scope_response(
+            request.user, invitation.scope_node_id, "resend this invitation"
+        ):
+            return err
+        try:
+            result = resend_vendor_invitation(invitation, actor=request.user)
+        except InvitationStateError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            return Response(
+                {"detail": "The invitation email could not be sent. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        invitation.refresh_from_db()
+        return Response(
+            {
+                "detail": f"Invitation email resent to {result['vendor_email']}.",
+                "resent_at": result["resent_at"],
+                "resend_count": result["resend_count"],
+                "invitation": VendorInvitationSerializer(invitation).data,
+            }
+        )
+
     @action(detail=True, methods=["post"], url_path="cancel")
     def cancel(self, request, pk=None):
         invitation = self.get_object()
@@ -281,6 +316,20 @@ class VendorSubmissionViewSet(viewsets.ReadOnlyModelViewSet):
             .filter(action_type=FinanceActionType.APPROVE)
             .order_by("-created_at", "-id")
             .first()
+        )
+
+    @action(detail=True, methods=["get"], url_path="msme-declaration-form")
+    def msme_declaration_form(self, request, pk=None):
+        """
+        GET /api/v1/vendors/submissions/{id}/msme-declaration-form/
+
+        Same printable MSME Declaration Form as the vendor sees, so internal
+        staff can send it on or re-print it for a vendor.
+        """
+        submission = self.get_object()
+        from apps.vendors.msme_forms import generate_msme_declaration_form
+        return generate_msme_declaration_form(
+            submission=submission, invitation=submission.invitation
         )
 
     @action(detail=True, methods=["post"], url_path="send-to-finance")
@@ -524,6 +573,78 @@ class VendorViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         updated_vendor = serializer.save()
         return Response(VendorSerializer(updated_vendor).data)
+
+    @action(detail=False, methods=["post"], url_path="send-password-reset")
+    def send_password_reset_bulk(self, request):
+        """
+        POST /api/v1/vendors/send-password-reset/
+
+        Send a password reset email to every vendor portal user (VIMS point 9).
+        Body (all optional):
+          vendor_ids       — restrict to these vendors
+          include_inactive — also include deactivated portal users
+          dry_run          — list who would be emailed, send nothing
+        """
+        from apps.users.services import can_admin_reset_password
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        if not can_admin_reset_password(request.user):
+            return Response(
+                {"detail": "You do not have permission to reset passwords."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        vendor_ids = request.data.get("vendor_ids") or None
+        if vendor_ids is not None:
+            if not isinstance(vendor_ids, (list, tuple)):
+                return Response(
+                    {"detail": "vendor_ids must be a list of vendor IDs."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not all(str(v).isdigit() for v in vendor_ids):
+                return Response(
+                    {"detail": "vendor_ids must contain only numeric IDs."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            vendor_ids = [int(v) for v in vendor_ids]
+
+        def as_bool(value):
+            return str(value).strip().lower() in ("true", "1", "yes")
+
+        result = send_password_reset_to_all_vendors(
+            requested_by=request.user,
+            vendor_ids=vendor_ids,
+            include_inactive=as_bool(request.data.get("include_inactive", False)),
+            dry_run=as_bool(request.data.get("dry_run", False)),
+        )
+        return Response(result)
+
+    @action(detail=True, methods=["post"], url_path="send-password-reset")
+    def send_password_reset_single(self, request, pk=None):
+        """
+        POST /api/v1/vendors/{id}/send-password-reset/
+
+        Send a password reset email to one vendor's portal user(s).
+        """
+        from apps.users.services import can_admin_reset_password
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        vendor = self.get_object()
+        if not can_admin_reset_password(request.user):
+            if err := user_can_act_on_scope_response(
+                request.user, vendor.scope_node_id, "reset this vendor's password"
+            ):
+                return err
+
+        result = send_password_reset_to_all_vendors(
+            requested_by=request.user, vendor_ids=[vendor.pk]
+        )
+        if result["total_recipients"] == 0:
+            return Response(
+                {"detail": "This vendor has no active portal user with an email address."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(result)
 
     @action(detail=True, methods=["post"], url_path="marketing-approve")
     def marketing_approve(self, request, pk=None):
@@ -806,6 +927,31 @@ class PublicInvitationAttachmentDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class PublicInvitationMsmeFormView(APIView):
+    """
+    GET /api/v1/vendors/public/invitations/{token}/msme-declaration-form/
+
+    Download the printable MSME Declaration Form, pre-filled with whatever the
+    vendor has already entered. They print it, sign it and upload the scan back
+    through the attachments endpoint as document_type=msme_declaration_form.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request, token, *args, **kwargs):
+        try:
+            invitation = get_invitation_by_token(token)
+        except InvitationNotFoundError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except InvitationExpiredError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_410_GONE)
+
+        submission = invitation.submissions.order_by("-created_at").first()
+        from apps.vendors.msme_forms import generate_msme_declaration_form
+        return generate_msme_declaration_form(
+            submission=submission, invitation=invitation
+        )
+
+
 class PublicInvitationFinalizeView(APIView):
     """POST /api/v1/vendors/public/invitations/{token}/finalize/"""
     permission_classes = [AllowAny]
@@ -829,12 +975,50 @@ class PublicInvitationFinalizeView(APIView):
 
         try:
             updated = finalize_submission(submission)
+        except MissingRequiredFieldsError as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "missing_fields": exc.missing_fields,
+                    "missing_attachments": exc.missing_attachments,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except SubmissionStateError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(VendorSubmissionSerializer(updated).data)
+
+
+class PublicInvitationValidateView(APIView):
+    """
+    GET /api/v1/vendors/public/invitations/{token}/validate/
+
+    What is still missing on the onboarding form. The form calls this before
+    moving to the next page so it can show one popup listing the missing
+    details instead of letting the vendor skip them (VIMS points 2 and 4).
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request, token, *args, **kwargs):
+        try:
+            invitation = get_invitation_by_token(token)
+        except InvitationNotFoundError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except InvitationExpiredError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_410_GONE)
+
+        submission = invitation.submissions.order_by("-created_at").first()
+        if not submission:
+            return Response(
+                {"detail": "No submission found for this invitation."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        from apps.vendors.required_fields import validate_submission_completeness
+        return Response(validate_submission_completeness(submission))
 
 
 # ---------------------------------------------------------------------------

@@ -88,7 +88,7 @@ def send_vendor_invitation_email(
             </p>
 
             <p style="margin:20px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
-              If you have questions, please contact your {invited_by_name} representative.
+              If you have questions, please contact {invited_by_name}.
             </p>
 
           </td>
@@ -531,3 +531,89 @@ def send_finance_email(
             raise  # Workbook must be attached — do not send without it
 
     email.send(fail_silently=False)
+
+
+def send_vendor_password_reset_email(
+    *,
+    vendor_email: str,
+    vendor_name: str,
+    reset_url: str,
+) -> None:
+    """
+    Password reset email for a vendor portal user (VIMS point 9).
+
+    Mirrors the internal reset email, but points at the vendor portal and is
+    worded for vendors rather than Horizon staff.
+    """
+    from html import escape
+
+    safe_name = escape(vendor_name or vendor_email)
+    safe_reset_url = escape(reset_url, quote=True)
+
+    subject = f"{_BRAND_FULL} — Reset Your Vendor Portal Password"
+    html_body = f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:40px 16px;">
+    <tr><td align="center">
+      <table width="560" cellpadding="0" cellspacing="0"
+             style="background:#ffffff;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.10);overflow:hidden;">
+        <tr>
+          <td style="background:linear-gradient(135deg,#fff7ed 0%,#fffbeb 50%,#fff7ed 100%);
+                     border-bottom:2px solid #fed7aa;padding:28px 40px;">
+            <img src="{_get_logo_url()}" alt="{_BRAND_FULL}" style="height:36px;width:auto;margin-bottom:8px;">
+            <h1 style="margin:8px 0 0;font-size:22px;font-weight:700;color:#7c2d12;line-height:1.3;">
+              Reset Your Password
+            </h1>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:32px 40px;">
+            <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.7;">
+              Dear {safe_name},<br><br>
+              A password reset has been issued for your {_BRAND_FULL} Vendor Portal account.
+            </p>
+            <p style="margin:0 0 28px;font-size:14px;color:#374151;line-height:1.7;">
+              Use the button below to set a new password. Until you do, your existing
+              password continues to work.
+            </p>
+            <table cellpadding="0" cellspacing="0" width="100%">
+              <tr>
+                <td align="center">
+                  <a href="{safe_reset_url}"
+                     style="display:inline-block;padding:15px 40px;background:#ea580c;color:#ffffff;
+                            font-size:16px;font-weight:700;text-align:center;text-decoration:none;
+                            border-radius:10px;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(234,88,12,.35);">
+                    Set New Password
+                  </a>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:28px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
+              <strong>Important:</strong> This link is personal and should not be shared.
+              For security, it will expire automatically.
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#f8fafc;border-top:1px solid #e5e7eb;padding:16px 40px;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;text-align:center;">
+              {_BRAND_FULL} &middot; Vendor Self-Service Portal &middot; Do not reply to this email
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+    email_msg = EmailMessage(
+        subject=subject,
+        body=html_body,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[vendor_email],
+    )
+    email_msg.content_subtype = "html"
+    email_msg.send(fail_silently=False)
