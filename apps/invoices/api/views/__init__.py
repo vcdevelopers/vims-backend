@@ -1186,6 +1186,43 @@ class VendorInvoiceSubmissionViewSet(ViewSet):
 
         return Response(gst_context(vendor, scope_node=getattr(vendor, "scope_node", None)))
 
+    @action(detail=False, methods=["post"], url_path="gst-check")
+    def gst_check_view(self, request):
+        """
+        POST /api/v1/invoices/vendor-invoice-submissions/gst-check/
+
+        Advisory place-of-supply check on the amounts the vendor has typed, run
+        before the submission is sent so the form can show a prompt. Returns
+        warnings only: the caller shows them and lets the user continue anyway
+        (VIMS point 8). Nothing is saved and no submission is altered.
+        """
+        from apps.invoices.gst import gst_tax_warnings
+        from apps.vendors.models import Vendor
+
+        payload = request.data if isinstance(request.data, dict) else {}
+
+        normalized_data = payload.get("normalized_data")
+        if not isinstance(normalized_data, dict):
+            # The form may also post the amounts flat, the way it holds them.
+            normalized_data = {k: v for k, v in payload.items() if k != "vendor"}
+
+        vendor = None
+        vendor_id = payload.get("vendor")
+        if vendor_id and str(vendor_id).isdigit():
+            vendor = Vendor.objects.filter(pk=vendor_id).select_related(
+                "onboarding_submission", "scope_node"
+            ).first()
+        if vendor is None:
+            assignment = self._get_vendor_assignment()
+            if assignment:
+                vendor = assignment.vendor
+
+        return Response({
+            "warnings": gst_tax_warnings(
+                normalized_data, vendor, scope_node=getattr(vendor, "scope_node", None)
+            )
+        })
+
     @action(detail=False, methods=["get"], url_path="template/excel", permission_classes=[AllowAny])
     def template_excel(self, request):
         """GET /api/v1/vendor-invoice-submissions/template/excel/ — download .xlsx template."""

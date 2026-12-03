@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
@@ -2317,6 +2317,25 @@ def validate_invoice_submission(submission: VendorInvoiceSubmission) -> list[dic
     return errors
 
 
+def _invoice_tax_amount(nd: dict) -> Decimal:
+    """
+    The single tax figure the Invoice carries.
+
+    The form sends tax_amount as the sum of the CGST/SGST/IGST breakup, but an
+    uploaded invoice may be extracted into the breakup alone. Fall back to the
+    sum so the Invoice is never short of its tax.
+    """
+    from apps.invoices.gst import total_tax_from_breakup
+
+    stated = nd.get("tax_amount")
+    if stated not in (None, "", 0, "0"):
+        try:
+            return Decimal(str(stated))
+        except (InvalidOperation, ValueError, TypeError):
+            pass
+    return total_tax_from_breakup(nd)
+
+
 def gst_tax_warnings_for_submission(submission) -> list[dict]:
     """
     Advisory GST place-of-supply warnings for an invoice submission.
@@ -2403,7 +2422,7 @@ def submit_vendor_invoice_submission(submission: VendorInvoiceSubmission, user) 
         invoice_date=invoice_date,
         due_date=due_date,
         subtotal_amount=Decimal(str(nd.get("subtotal_amount", 0))),
-        tax_amount=Decimal(str(nd.get("tax_amount", 0))),
+        tax_amount=_invoice_tax_amount(nd),
         description=nd.get("description", ""),
         status=InvoiceStatus.PENDING_WORKFLOW,
     )

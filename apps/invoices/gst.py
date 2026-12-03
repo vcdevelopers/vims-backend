@@ -219,6 +219,12 @@ def gst_breakup(normalized_data: dict) -> dict:
     }
 
 
+def total_tax_from_breakup(normalized_data: dict) -> Decimal:
+    """CGST + SGST + IGST, for when only the breakup was captured."""
+    breakup = gst_breakup(normalized_data)
+    return breakup["cgst"] + breakup["sgst"] + breakup["igst"]
+
+
 def expected_tax_type(vendor_code: str, home_code: str) -> str:
     """'intra' → CGST + SGST, 'inter' → IGST, '' when it cannot be decided."""
     if not vendor_code or not home_code:

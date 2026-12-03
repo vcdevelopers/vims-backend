@@ -10,6 +10,7 @@ Tests for the December 2026 VIMS feedback points.
   8 — CGST/SGST vs IGST place-of-supply check
   9 — password reset for vendors (bulk and self-service)
 """
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -503,6 +504,143 @@ class TestPoint8GstPlaceOfSupply:
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
         assert gst_tax_warnings({"tax_amount": 1800}, vendor) == []
+
+
+class TestPoint8GstCheckEndpoint:
+    """
+    The pop-up's data source: the form asks the server before submitting, and
+    the server answers with warnings only. It must never save anything and
+    never refuse.
+    """
+
+    @pytest.fixture(autouse=True)
+    def enable_check(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = True
+        settings.GST_HOME_STATE_CODE = "27"  # Maharashtra
+
+    @pytest.fixture
+    def karnataka_vendor(self, org, entity):
+        vendor = Vendor.objects.create(
+            org=org, scope_node=entity, vendor_name="Bangalore Supplies",
+            email="blr@example.com", gstin="29ABCDE1234F1Z5",
+        )
+        user = User.objects.create_user(email="blr@example.com", password="pass")
+        UserVendorAssignment.objects.create(user=user, vendor=vendor, is_active=True)
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return vendor, client
+
+    URL = "/api/v1/invoices/vendor-invoice-submissions/gst-check/"
+
+    def test_inter_state_cgst_sgst_is_warned_about(self, karnataka_vendor):
+        _, client = karnataka_vendor
+        response = client.post(
+            self.URL,
+            {"normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+            format="json",
+        )
+        assert response.status_code == 200
+        warnings = response.data["warnings"]
+        assert len(warnings) == 1
+        assert warnings[0]["code"] == "inter_state_expects_igst"
+        assert "Karnataka" in warnings[0]["message"]
+        assert "Maharashtra" in warnings[0]["message"]
+        assert warnings[0]["title"]
+
+    def test_correct_igst_raises_nothing(self, karnataka_vendor):
+        _, client = karnataka_vendor
+        response = client.post(
+            self.URL, {"normalized_data": {"igst_amount": 1800}}, format="json"
+        )
+        assert response.status_code == 200
+        assert response.data["warnings"] == []
+
+    def test_amounts_may_be_posted_flat(self, karnataka_vendor):
+        """The form holds the fields flat; both shapes must work."""
+        _, client = karnataka_vendor
+        response = client.post(
+            self.URL, {"cgst_amount": 900, "sgst_amount": 900}, format="json"
+        )
+        assert response.status_code == 200
+        assert len(response.data["warnings"]) == 1
+
+    def test_silent_while_the_flag_is_off(self, karnataka_vendor, settings):
+        settings.GST_TAX_TYPE_VALIDATION = False
+        _, client = karnataka_vendor
+        response = client.post(
+            self.URL,
+            {"normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert response.data["warnings"] == []
+
+    def test_the_check_saves_nothing(self, karnataka_vendor):
+        from apps.invoices.models import Invoice, VendorInvoiceSubmission
+
+        vendor, client = karnataka_vendor
+        before = (VendorInvoiceSubmission.objects.count(), Invoice.objects.count())
+        client.post(
+            self.URL,
+            {"normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+            format="json",
+        )
+        vendor.refresh_from_db()
+        assert (VendorInvoiceSubmission.objects.count(), Invoice.objects.count()) == before
+
+    def test_a_named_vendor_may_be_checked(self, karnataka_vendor, client_auth):
+        """Internal users review on a vendor's behalf, so vendor= is honoured."""
+        vendor, _ = karnataka_vendor
+        response = client_auth.post(
+            self.URL,
+            {"vendor": vendor.pk,
+             "normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert len(response.data["warnings"]) == 1
+
+    def test_requires_authentication(self, db):
+        response = APIClient().post(self.URL, {}, format="json")
+        assert response.status_code in (401, 403)
+
+
+class TestPoint8InvoiceTaxFromBreakup:
+    """
+    The form sends tax_amount as the sum of the breakup. An extracted upload
+    may carry the breakup alone, so the Invoice must still get its tax.
+    """
+
+    def test_breakup_is_summed_when_no_tax_amount_was_given(self):
+        from apps.invoices.services import _invoice_tax_amount
+
+        assert _invoice_tax_amount(
+            {"cgst_amount": 900, "sgst_amount": 900}
+        ) == Decimal("1800")
+
+    def test_igst_alone_is_used(self):
+        from apps.invoices.services import _invoice_tax_amount
+
+        assert _invoice_tax_amount({"igst_amount": "1800.50"}) == Decimal("1800.50")
+
+    def test_a_stated_tax_amount_wins(self):
+        from apps.invoices.services import _invoice_tax_amount
+
+        assert _invoice_tax_amount(
+            {"tax_amount": 1800, "cgst_amount": 1, "sgst_amount": 1}
+        ) == Decimal("1800")
+
+    def test_no_tax_at_all_is_zero(self):
+        from apps.invoices.services import _invoice_tax_amount
+
+        assert _invoice_tax_amount({}) == Decimal("0")
+
+    def test_rubbish_tax_amount_falls_back_to_the_breakup(self):
+        from apps.invoices.services import _invoice_tax_amount
+
+        assert _invoice_tax_amount(
+            {"tax_amount": "n/a", "cgst_amount": 9, "sgst_amount": 9}
+        ) == Decimal("18")
 
 
 # ---------------------------------------------------------------------------
