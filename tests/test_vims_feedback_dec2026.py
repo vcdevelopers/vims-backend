@@ -86,22 +86,26 @@ def invitation(org, entity, staff_user):
 
 #: A payload that satisfies every mandatory rule.
 COMPLETE_PAYLOAD = {
+    # Every field the onboarding form stars as mandatory.
+    "title": "M/s",
     "vendor_name": "Example Traders",
-    "vendor_type": "supplier",
+    "vendor_type": "Organisation",
     "email": "vendor@example.com",
-    "phone": "9000000000",
+    "pan": "ABCDE1234F",
     "address_line1": "100 Example Street",
     "city": "Pune",
     "state": "Maharashtra",
     "country": "India",
     "pincode": "411001",
-    "pan": "ABCDE1234F",
+    "preferred_payment_mode": "NEFT",
+    "gst_registered": False,
+    "msme_registered": False,
+    # Not starred, but kept so the fixture looks like a real submission.
+    "phone": "9000000000",
     "bank_name": "ICICI Bank",
     "account_number": "9876543210",
     "ifsc": "ICIC0001234",
     "beneficiary_name": "Example Traders",
-    "gst_registered": False,
-    "msme_registered": False,
 }
 
 
@@ -191,20 +195,20 @@ class TestPoint4ConditionalMandatoryFields:
 
         submission = self._submission(invitation, gst_registered=False)
         labels = [m["label"] for m in missing_required_fields(submission)]
-        assert "GSTIN" not in labels
+        assert "GSTIN Number" not in labels
 
     def test_gstin_required_when_gst_registered(self, invitation):
         from apps.vendors.required_fields import missing_required_fields
 
         submission = self._submission(invitation, gst_registered=True, gstin="")
         labels = [m["label"] for m in missing_required_fields(submission)]
-        assert "GSTIN" in labels
+        assert "GSTIN Number" in labels
 
     def test_msme_fields_required_only_when_msme_registered(self, invitation):
         from apps.vendors.required_fields import missing_required_fields
 
         off = self._submission(invitation, msme_registered=False)
-        assert "MSME / Udyam Registration Number" not in [
+        assert "MSME Registration Number" not in [
             m["label"] for m in missing_required_fields(off)
         ]
 
@@ -212,7 +216,7 @@ class TestPoint4ConditionalMandatoryFields:
             invitation, msme_registered=True, msme_registration_number=""
         )
         labels = [m["label"] for m in missing_required_fields(on)]
-        assert "MSME / Udyam Registration Number" in labels
+        assert "MSME Registration Number" in labels
 
     def test_gst_certificate_not_required_when_not_gst_registered(self, invitation):
         from apps.vendors.services import get_required_attachment_types
@@ -223,13 +227,15 @@ class TestPoint4ConditionalMandatoryFields:
     def test_missing_field_blocks_finalize(self, invitation):
         from apps.vendors.services import MissingRequiredFieldsError, finalize_submission
 
-        submission = self._submission(invitation, phone="")
+        submission = self._submission(invitation, preferred_payment_mode="")
         with pytest.raises(MissingRequiredFieldsError) as exc:
             finalize_submission(submission)
-        assert any(m["label"] == "Phone Number" for m in exc.value.missing_fields)
+        assert any(
+            m["label"] == "Preferred Payment Mode" for m in exc.value.missing_fields
+        )
 
     def test_validate_endpoint_lists_what_is_missing(self, invitation):
-        self._submission(invitation, phone="", city="")
+        self._submission(invitation, city="", pan="")
         client = APIClient()
         response = client.get(
             f"/api/v1/vendors/public/invitations/{invitation.token}/validate/"
@@ -237,7 +243,7 @@ class TestPoint4ConditionalMandatoryFields:
         assert response.status_code == 200, response.data
         assert response.data["is_complete"] is False
         labels = [m["label"] for m in response.data["missing_fields"]]
-        assert "Phone Number" in labels and "City" in labels
+        assert "City" in labels and "PAN No." in labels
 
 
 # ---------------------------------------------------------------------------

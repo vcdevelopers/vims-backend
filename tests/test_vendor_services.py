@@ -423,7 +423,7 @@ class TestFinalizeSubmission:
             finalize_submission(sub)
         missing = {item["field"] for item in exc.value.missing_fields}
         assert "normalized_email" not in missing
-        assert "normalized_phone" in missing
+        assert "normalized_title" in missing
 
     def test_finalize_already_finalized_raises(self, invitation, manual_payload):
         """Cannot finalize a submission that has already been finalized."""

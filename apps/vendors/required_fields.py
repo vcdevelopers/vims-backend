@@ -55,49 +55,49 @@ class Rule:
         return False
 
 
-#: Core details every vendor must provide.
+#: The fields the onboarding form itself stars as mandatory.
+#: Taken from the built frontend, where each of these renders with a trailing
+#: "*" — the form showed the star but never enforced it, which is the whole of
+#: VIMS point 2. Labels match the on-screen wording so a vendor can find them.
 _CORE_RULES = [
-    Rule("normalized_vendor_name", "Vendor Name", section="Vendor Details"),
-    Rule("normalized_email", "Email Id", section="Vendor Details"),
-    Rule("normalized_phone", "Phone Number", section="Vendor Details"),
-    Rule("normalized_address_line1", "Address Line 1", section="Address"),
-    Rule("normalized_city", "City", section="Address"),
-    Rule("normalized_state", "State", section="Address"),
-    Rule("normalized_pincode", "Pincode", section="Address"),
-    Rule("normalized_pan", "PAN", section="Tax & Compliance"),
-    Rule("normalized_bank_name", "Bank Name", section="Bank Details"),
+    Rule("normalized_title", "Title", section="Business Details"),
+    Rule("normalized_vendor_name", "Vendor Name", section="Business Details"),
+    Rule("normalized_vendor_type", "Type of Vendor", section="Business Details"),
+    Rule("normalized_email", "Email Id", section="Business Details"),
+    Rule("normalized_pan", "PAN No.", section="Tax Details"),
+    Rule("normalized_address_line1", "Address Line 1", section="Billing Address"),
+    Rule("normalized_city", "City", section="Billing Address"),
+    Rule("normalized_state", "State", section="Billing Address"),
+    Rule("normalized_pincode", "Pin Code", section="Billing Address"),
+    Rule("normalized_country", "Country", section="Billing Address"),
     Rule(
-        label="Bank Account Number",
-        any_of=(
-            "normalized_beneficiary_account_number",
-            "normalized_account_number",
-            "normalized_bank_account_number",
-        ),
-        section="Bank Details",
+        "normalized_preferred_payment_mode",
+        "Preferred Payment Mode",
+        section="Payment Details",
     ),
-    Rule("normalized_ifsc", "IFSC Code", section="Bank Details"),
-    Rule("normalized_beneficiary_name", "Beneficiary Name", section="Bank Details"),
 ]
 
-#: Conditional on the government registrations chosen on page 1 (point 4).
+#: Conditional on the government registrations chosen earlier in the form
+#: (point 4). GSTIN is starred, but only shown once GST Registration is
+#: "Registered"; the MSME details likewise appear only when MSME is ticked.
 _CONDITIONAL_RULES = [
     Rule(
         "normalized_gstin",
-        "GSTIN",
+        "GSTIN Number",
         requires="normalized_gst_registered",
-        section="Tax & Compliance",
+        section="Tax Details",
     ),
     Rule(
         "normalized_msme_registration_number",
-        "MSME / Udyam Registration Number",
+        "MSME Registration Number",
         requires="normalized_msme_registered",
-        section="Tax & Compliance",
+        section="MSME Declaration",
     ),
     Rule(
         "normalized_msme_enterprise_type",
         "MSME Enterprise Type",
         requires="normalized_msme_registered",
-        section="Tax & Compliance",
+        section="MSME Declaration",
     ),
 ]
 
