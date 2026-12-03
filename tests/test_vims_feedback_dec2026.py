@@ -416,76 +416,93 @@ class TestPoint8GstPlaceOfSupply:
         settings.GST_HOME_STATE_CODE = "27"  # Maharashtra
 
     def test_dormant_unless_enabled(self, settings):
-        from apps.invoices.gst import validate_gst_tax_type
+        from apps.invoices.gst import gst_tax_warnings
 
         settings.GST_TAX_TYPE_VALIDATION = False
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
-        assert validate_gst_tax_type({"cgst_amount": 10, "sgst_amount": 10}, vendor) == []
+        assert gst_tax_warnings({"cgst_amount": 10, "sgst_amount": 10}, vendor) == []
 
     def test_bangalore_vendor_charging_cgst_sgst_is_flagged(self):
         """The example from the brief."""
-        from apps.invoices.gst import validate_gst_tax_type
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")  # Karnataka
-        errors = validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        errors = gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor)
         assert len(errors) == 1
-        assert "IGST applies" in errors[0]["message"]
+        assert "IGST would normally apply" in errors[0]["message"]
         assert "Karnataka" in errors[0]["message"]
 
     def test_bangalore_vendor_charging_igst_is_accepted(self):
-        from apps.invoices.gst import validate_gst_tax_type
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
-        assert validate_gst_tax_type({"igst_amount": 1800}, vendor) == []
+        assert gst_tax_warnings({"igst_amount": 1800}, vendor) == []
 
     def test_maharashtra_vendor_charging_igst_is_flagged(self):
-        from apps.invoices.gst import validate_gst_tax_type
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
-        errors = validate_gst_tax_type({"igst_amount": 1800}, vendor)
+        errors = gst_tax_warnings({"igst_amount": 1800}, vendor)
         assert len(errors) == 1
-        assert "CGST and SGST apply" in errors[0]["message"]
+        assert "CGST and SGST would normally apply" in errors[0]["message"]
 
     def test_maharashtra_vendor_charging_cgst_sgst_is_accepted(self):
-        from apps.invoices.gst import validate_gst_tax_type
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
-        assert validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
+        assert gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
 
-    def test_igst_together_with_cgst_is_rejected(self):
-        from apps.invoices.gst import validate_gst_tax_type
+    def test_igst_together_with_cgst_is_flagged(self):
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
-        errors = validate_gst_tax_type(
+        errors = gst_tax_warnings(
             {"igst_amount": 10, "cgst_amount": 5, "sgst_amount": 5}, vendor
         )
-        assert "cannot carry IGST together with CGST/SGST" in errors[0]["message"]
+        assert "IGST together with CGST/SGST" in errors[0]["message"]
 
-    def test_cgst_without_sgst_is_flagged(self):
-        from apps.invoices.gst import validate_gst_tax_type
+    def test_warnings_never_block_a_submission(self):
+        """Point 8 is advisory: the check must not appear in blocking validation."""
+        import inspect
 
-        vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
-        errors = validate_gst_tax_type({"cgst_amount": 900}, vendor)
-        assert any("SGST is missing" in e["message"] for e in errors)
+        from apps.invoices import services
 
-    def test_state_falls_back_to_city_name_when_gstin_absent(self):
-        from apps.invoices.gst import validate_gst_tax_type
+        src = inspect.getsource(services.validate_invoice_submission)
+        assert "gst_tax_warnings(" not in src
+        assert "validate_gst_tax_type(" not in src
 
-        vendor = self.FakeVendor(state="Bangalore")
-        errors = validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor)
-        assert any("IGST applies" in e["message"] for e in errors)
-
-    def test_unknown_vendor_state_never_blocks(self):
-        from apps.invoices.gst import validate_gst_tax_type
-
-        vendor = self.FakeVendor()
-        assert validate_gst_tax_type({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
-
-    def test_legacy_single_tax_amount_is_untouched(self):
-        from apps.invoices.gst import validate_gst_tax_type
+    def test_every_warning_carries_a_title_for_the_popup(self):
+        from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
-        assert validate_gst_tax_type({"tax_amount": 1800}, vendor) == []
+        for w in gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor):
+            assert w["title"] and w["message"] and w["code"]
+
+    def test_cgst_without_sgst_is_flagged(self):
+        from apps.invoices.gst import gst_tax_warnings
+
+        vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
+        errors = gst_tax_warnings({"cgst_amount": 900}, vendor)
+        assert any("SGST has not been entered" in e["message"] for e in errors)
+
+    def test_state_falls_back_to_city_name_when_gstin_absent(self):
+        from apps.invoices.gst import gst_tax_warnings
+
+        vendor = self.FakeVendor(state="Bangalore")
+        errors = gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        assert any("IGST would normally apply" in e["message"] for e in errors)
+
+    def test_unknown_vendor_state_never_blocks(self):
+        from apps.invoices.gst import gst_tax_warnings
+
+        vendor = self.FakeVendor()
+        assert gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor) == []
+
+    def test_legacy_single_tax_amount_is_untouched(self):
+        from apps.invoices.gst import gst_tax_warnings
+
+        vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")
+        assert gst_tax_warnings({"tax_amount": 1800}, vendor) == []
 
 
 # ---------------------------------------------------------------------------

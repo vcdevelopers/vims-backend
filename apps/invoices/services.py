@@ -2310,14 +2310,28 @@ def validate_invoice_submission(submission: VendorInvoiceSubmission) -> list[dic
     if not nd.get("currency"):
         errors.append({"field": "currency", "message": "Currency is required."})
 
-    # GST place-of-supply check: CGST+SGST for intra-state, IGST for inter-state
-    # (VIMS point 8).
-    from apps.invoices.gst import validate_gst_tax_type
-    errors.extend(
-        validate_gst_tax_type(nd, vendor, scope_node=getattr(submission, "scope_node", None))
-    )
+    # The GST place-of-supply check is deliberately NOT added here. It is a
+    # warning shown to the user, not a reason to refuse a submission
+    # (VIMS point 8) — see gst_tax_warnings_for_submission below.
 
     return errors
+
+
+def gst_tax_warnings_for_submission(submission) -> list[dict]:
+    """
+    Advisory GST place-of-supply warnings for an invoice submission.
+
+    Separate from validate_invoice_submission on purpose: these never block a
+    submission, they are surfaced to the user as a prompt that can be
+    acknowledged and continued past.
+    """
+    from apps.invoices.gst import gst_tax_warnings
+
+    return gst_tax_warnings(
+        submission.normalized_data or {},
+        getattr(submission, "vendor", None),
+        scope_node=getattr(submission, "scope_node", None),
+    )
 
 
 def update_invoice_submission_fields(submission: VendorInvoiceSubmission, normalized_data: dict) -> VendorInvoiceSubmission:

@@ -226,18 +226,21 @@ def expected_tax_type(vendor_code: str, home_code: str) -> str:
     return "intra" if vendor_code == home_code else "inter"
 
 
-def validate_gst_tax_type(normalized_data: dict, vendor, scope_node=None) -> list[dict]:
+def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dict]:
     """
-    Check the CGST/SGST/IGST breakup against the place of supply.
+    Compare the CGST/SGST/IGST breakup against the place of supply.
 
-    Returns a list of ``{"field", "message"}`` dicts, matching the shape the
-    rest of ``validate_invoice_submission`` uses. Empty means no objection —
-    including when there is not enough information to judge, so an unknown
-    state never blocks a submission.
+    These are **warnings, not errors**: they are surfaced to the user as a
+    prompt and never stop a submission. The user may know something the system
+    does not, so the decision stays with them (VIMS point 8).
+
+    Returns a list of ``{"code", "field", "title", "message"}`` dicts. Empty
+    means no objection — including when there is not enough information to
+    judge, so an unknown state never raises a false prompt.
     """
-    errors: list[dict] = []
+    warnings: list[dict] = []
     if not getattr(settings, "GST_TAX_TYPE_VALIDATION", False):
-        return errors  # place of supply not confirmed yet — check stays dormant
+        return warnings  # place of supply not confirmed yet — check stays dormant
 
     data = normalized_data or {}
 
@@ -247,52 +250,71 @@ def validate_gst_tax_type(normalized_data: dict, vendor, scope_node=None) -> lis
     has_igst = breakup["igst"] > 0
 
     if not (has_cgst or has_sgst or has_igst):
-        return errors  # single tax_amount only — nothing to cross-check
+        return warnings  # single tax_amount only — nothing to cross-check
 
     if has_igst and (has_cgst or has_sgst):
-        errors.append({
+        warnings.append({
+            "code": "igst_with_cgst_sgst",
             "field": "igst_amount",
+            "title": "IGST and CGST/SGST on the same invoice",
             "message": (
-                "An invoice cannot carry IGST together with CGST/SGST. "
-                "Charge either IGST (inter-state) or CGST + SGST (intra-state)."
+                "This invoice carries IGST together with CGST/SGST. Normally an "
+                "invoice has either IGST (inter-state) or CGST + SGST "
+                "(intra-state), not both. Please check before continuing."
             ),
         })
-        return errors
+        return warnings
 
     if has_cgst != has_sgst:
         missing = "SGST" if has_cgst else "CGST"
-        errors.append({
+        warnings.append({
+            "code": "incomplete_cgst_sgst_pair",
             "field": "sgst_amount" if has_cgst else "cgst_amount",
-            "message": f"{missing} is missing. CGST and SGST must both be charged on an intra-state supply.",
+            "title": f"{missing} appears to be missing",
+            "message": (
+                f"{missing} has not been entered. On an intra-state supply CGST "
+                "and SGST are normally charged together. Please check before "
+                "continuing."
+            ),
         })
 
     vendor_code = vendor_state_code(vendor)
     home_code = home_state_code(scope_node)
     expected = expected_tax_type(vendor_code, home_code)
     if not expected:
-        return errors  # vendor state unknown — do not guess
+        return warnings  # vendor state unknown — do not guess
 
     vendor_state = state_name(vendor_code)
     home_state = state_name(home_code)
 
     if expected == "inter" and (has_cgst or has_sgst):
-        errors.append({
+        warnings.append({
+            "code": "inter_state_expects_igst",
             "field": "cgst_amount" if has_cgst else "sgst_amount",
+            "title": "This looks like an inter-state supply",
             "message": (
-                f"This is an inter-state supply — the vendor is registered in {vendor_state} "
-                f"and the place of supply is {home_state}. IGST applies, not CGST/SGST."
+                f"The vendor is registered in {vendor_state} and the place of "
+                f"supply is {home_state}, so IGST would normally apply rather "
+                "than CGST/SGST. Please check before continuing."
             ),
         })
     elif expected == "intra" and has_igst:
-        errors.append({
+        warnings.append({
+            "code": "intra_state_expects_cgst_sgst",
             "field": "igst_amount",
+            "title": "This looks like an intra-state supply",
             "message": (
-                f"This is an intra-state supply — the vendor and the place of supply are both "
-                f"in {home_state}. CGST and SGST apply, not IGST."
+                f"The vendor and the place of supply are both in {home_state}, "
+                "so CGST and SGST would normally apply rather than IGST. "
+                "Please check before continuing."
             ),
         })
 
-    return errors
+    return warnings
+
+
+# Kept as the former name so existing callers and tests keep working.
+validate_gst_tax_type = gst_tax_warnings
 
 
 def gst_context(vendor, scope_node=None) -> dict:

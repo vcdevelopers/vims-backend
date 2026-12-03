@@ -267,6 +267,17 @@ class VendorInvoiceSubmissionSerializer(serializers.ModelSerializer):
         default=None,
     )
     final_invoice_currency = serializers.CharField(source="final_invoice.currency", read_only=True, default=None)
+    # Advisory GST place-of-supply prompts. Never block a submission — the UI
+    # shows them as a pop-up the user can acknowledge (VIMS point 8).
+    gst_warnings = serializers.SerializerMethodField()
+
+    def get_gst_warnings(self, obj) -> list:
+        from apps.invoices.services import gst_tax_warnings_for_submission
+
+        try:
+            return gst_tax_warnings_for_submission(obj)
+        except Exception:
+            return []
 
     class Meta:
         model = VendorInvoiceSubmission
@@ -278,7 +289,7 @@ class VendorInvoiceSubmissionSerializer(serializers.ModelSerializer):
             "source_file_name", "source_file_type",
             "confidence_score", "confidence_percent",
             "extraction_method",
-            "normalized_data", "validation_errors",
+            "normalized_data", "validation_errors", "gst_warnings",
             "correction_note", "correction_requested_by", "correction_requested_by_name",
             "correction_requested_at",
             "final_invoice", "final_invoice_id",
@@ -290,7 +301,7 @@ class VendorInvoiceSubmissionSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id", "vendor", "submitted_by", "scope_node",
             "status", "source_file_name", "source_file_type",
-            "confidence_score", "normalized_data", "validation_errors",
+            "confidence_score", "normalized_data", "validation_errors", "gst_warnings",
             "correction_note", "correction_requested_by", "correction_requested_at",
             "final_invoice", "documents",
             "send_to_route_id", "send_to_route_label",
