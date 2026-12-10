@@ -533,6 +533,143 @@ def send_finance_email(
     email.send(fail_silently=False)
 
 
+def send_vendor_portal_welcome_email(
+    *,
+    vendor_email: str,
+    vendor_name: str,
+    action_url: str,
+    portal_url: str = "",
+) -> None:
+    """
+    The AgileTrack announcement, wording supplied by Horizon.
+
+    Sent by the Resend button, so a vendor who never acted on the original
+    invite gets the introduction to the application rather than a bare repeat.
+    ``action_url`` is whatever that vendor needs to open next — the onboarding
+    link for an invited vendor.
+
+    The password-reset mails are deliberately left alone: a vendor asking to
+    reset a password already knows what AgileTrack is, so they must not be
+    told it is being introduced.
+    """
+    from html import escape
+
+    safe_name = escape(vendor_name or "Partner")
+    safe_email = escape(vendor_email)
+    safe_action_url = escape(action_url, quote=True)
+    safe_portal_url = escape(
+        portal_url or action_url.split("/vendor/")[0].split("/password-reset/")[0],
+        quote=True,
+    )
+
+    bullets = (
+        "Real-time visibility into the status of your invoices",
+        "Notifications on any corrections or additional information required",
+        "Payment transaction details upon successful completion of payments",
+    )
+    bullet_html = "".join(
+        f'<li style="margin:0 0 8px;">{escape(b)}</li>' for b in bullets
+    )
+
+    subject = f"Introducing AgileTrack — {_BRAND_FULL} Invoice Management"
+    html_body = f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:40px 16px;">
+    <tr><td align="center">
+      <table width="560" cellpadding="0" cellspacing="0"
+             style="background:#ffffff;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.10);overflow:hidden;">
+        <tr>
+          <td style="background:linear-gradient(135deg,#fff7ed 0%,#fffbeb 50%,#fff7ed 100%);
+                     border-bottom:2px solid #fed7aa;padding:28px 40px;">
+            <img src="{_get_logo_url()}" alt="{_BRAND_FULL}" style="height:36px;width:auto;margin-bottom:8px;">
+            <h1 style="margin:8px 0 0;font-size:22px;font-weight:700;color:#7c2d12;line-height:1.3;">
+              Introducing AgileTrack
+            </h1>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:32px 40px;">
+            <p style="margin:0 0 18px;font-size:14px;color:#374151;line-height:1.7;">
+              Dear {safe_name},
+            </p>
+            <p style="margin:0 0 18px;font-size:14px;color:#374151;line-height:1.7;">
+              In line with our commitment to agility and operational excellence, we are
+              delighted to introduce AgileTrack, our new Invoice Management Application,
+              designed to make your invoicing experience simpler, faster and more transparent.
+            </p>
+            <p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.7;">
+              AgileTrack enables you to directly upload your invoices onto the platform, with
+              automated processing and approval workflows. The application also provides you with:
+            </p>
+            <ul style="margin:0 0 20px;padding-left:20px;font-size:14px;color:#374151;line-height:1.7;">
+              {bullet_html}
+            </ul>
+            <p style="margin:0 0 24px;font-size:14px;color:#374151;line-height:1.7;">
+              To get started, kindly access AgileTrack using the link below and set up your
+              login credentials.
+            </p>
+            <table cellpadding="0" cellspacing="0" width="100%">
+              <tr>
+                <td align="center">
+                  <a href="{safe_action_url}"
+                     style="display:inline-block;padding:15px 40px;background:#ea580c;color:#ffffff;
+                            font-size:16px;font-weight:700;text-align:center;text-decoration:none;
+                            border-radius:10px;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(234,88,12,.35);">
+                    Access AgileTrack
+                  </a>
+                </td>
+              </tr>
+            </table>
+            <table cellpadding="0" cellspacing="0" width="100%"
+                   style="margin:28px 0 0;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;">
+              <tr>
+                <td style="padding:16px 20px;font-size:13px;color:#374151;line-height:1.9;">
+                  <strong style="color:#7c2d12;">Application Link:</strong>
+                  <a href="{safe_portal_url}" style="color:#ea580c;">{safe_portal_url}</a><br>
+                  <strong style="color:#7c2d12;">Login ID:</strong> {safe_email}<br>
+                  <strong style="color:#7c2d12;">Password:</strong>
+                  To be created by you upon accessing the application.
+                </td>
+              </tr>
+            </table>
+            <p style="margin:28px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+              Should you require any assistance or have any queries, please feel free to reach
+              out to your respective {_BRAND_FULL} partner.
+            </p>
+            <p style="margin:18px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+              Thank you for your continued partnership.
+            </p>
+            <p style="margin:18px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+              Warm regards,<br>
+              <strong>Team Horizon</strong>
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#f8fafc;border-top:1px solid #e5e7eb;padding:16px 40px;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;text-align:center;">
+              {_BRAND_FULL} &middot; AgileTrack Vendor Portal &middot; Do not reply to this email
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+    email_msg = EmailMessage(
+        subject=subject,
+        body=html_body,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[vendor_email],
+    )
+    email_msg.content_subtype = "html"
+    email_msg.send(fail_silently=False)
+
+
 def send_vendor_password_reset_email(
     *,
     vendor_email: str,

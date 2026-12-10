@@ -149,7 +149,7 @@ class TestPoint1EmailWording:
 class TestPoint3ResendInvitation:
     def test_resend_sends_email_and_keeps_token(self, invitation, staff_user):
         original_token = invitation.token
-        with patch("apps.vendors.email.send_vendor_invitation_email") as send:
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email") as send:
             result = resend_vendor_invitation(invitation, actor=staff_user)
         assert send.call_count == 1
         invitation.refresh_from_db()
@@ -157,7 +157,7 @@ class TestPoint3ResendInvitation:
         assert result["resend_count"] == 1
 
     def test_resend_is_audited(self, invitation, staff_user):
-        with patch("apps.vendors.email.send_vendor_invitation_email"):
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email"):
             resend_vendor_invitation(invitation, actor=staff_user)
         assert AuditLog.objects.filter(
             action="vendor_invitation_resent",
@@ -172,7 +172,7 @@ class TestPoint3ResendInvitation:
             resend_vendor_invitation(invitation, actor=staff_user)
 
     def test_resend_endpoint(self, client_auth, invitation):
-        with patch("apps.vendors.email.send_vendor_invitation_email"):
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email"):
             response = client_auth.post(
                 f"/api/v1/vendors/invitations/{invitation.pk}/resend/"
             )
@@ -182,6 +182,77 @@ class TestPoint3ResendInvitation:
 
 
 # ---------------------------------------------------------------------------
+
+    def test_resend_sends_the_agiletrack_introduction(self, invitation, staff_user):
+        """The Resend button carries Horizon's AgileTrack wording."""
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email") as send:
+            resend_vendor_invitation(invitation, actor=staff_user)
+        kwargs = send.call_args.kwargs
+        assert kwargs["vendor_email"] == invitation.vendor_email
+        assert f"/vendor/onboarding/{invitation.token}" in kwargs["action_url"]
+
+    def test_resend_does_not_send_the_plain_invitation(self, invitation, staff_user):
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email"), \
+             patch("apps.vendors.email.send_vendor_invitation_email") as old:
+            resend_vendor_invitation(invitation, actor=staff_user)
+        old.assert_not_called()
+
+    def test_first_invitation_keeps_its_own_wording(self, org, entity, staff_user):
+        """Only the resend introduces the application; the first invite is unchanged."""
+        with patch("apps.vendors.email.send_vendor_invitation_email") as first, \
+             patch("apps.vendors.email.send_vendor_portal_welcome_email") as welcome:
+            create_vendor_invitation(
+                org=org, scope_node=entity,
+                vendor_email="brand.new@example.com",
+                invited_by=staff_user,
+            )
+        assert first.call_count == 1
+        welcome.assert_not_called()
+
+    def test_welcome_email_carries_horizons_copy(self):
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/vendor/onboarding/abc123",
+            portal_url="https://vims.example.com",
+        )
+        assert len(mail.outbox) == 1
+        body = " ".join(mail.outbox[0].body.split())   # the HTML wraps mid-sentence
+        for phrase in (
+            "delighted to introduce AgileTrack",
+            "Real-time visibility into the status of your invoices",
+            "Notifications on any corrections or additional information required",
+            "Payment transaction details upon successful completion of payments",
+            "set up your login credentials",
+            "To be created by you upon accessing the application",
+            "Team Horizon",
+        ):
+            assert phrase in body, phrase
+        assert "partner@example.com" in body, "the Login ID line names the recipient"
+        assert "https://vims.example.com/vendor/onboarding/abc123" in body
+
+    def test_reset_email_was_left_alone(self):
+        """A password reset must not announce an application the vendor already uses."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_password_reset_email
+
+        mail.outbox.clear()
+        send_vendor_password_reset_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            reset_url="https://vims.example.com/password-reset/uid/token",
+        )
+        body = " ".join(mail.outbox[0].body.split())
+        assert "delighted to introduce" not in body
+        assert "Reset Your Vendor Portal Password" in mail.outbox[0].subject
+
+
 # Point 4 — page-1 answers drive page-2 mandatory fields
 # ---------------------------------------------------------------------------
 

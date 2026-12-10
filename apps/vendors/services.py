@@ -2121,6 +2121,36 @@ def update_invitation_email(
     return invitation
 
 
+def _send_portal_welcome_email(invitation: VendorInvitation) -> None:
+    """
+    The AgileTrack introduction, sent by the Resend button.
+
+    Separate from _send_invitation_email on purpose: the first invite keeps its
+    own wording, and only a resend introduces the application. Same onboarding
+    token either way, so a link the vendor already has keeps working.
+    """
+    from apps.vendors.email import send_vendor_portal_welcome_email
+
+    portal_base = getattr(
+        settings, "VENDOR_PORTAL_BASE_URL", "http://localhost:5173"
+    ).rstrip("/")
+
+    try:
+        send_vendor_portal_welcome_email(
+            vendor_email=invitation.vendor_email,
+            vendor_name=invitation.vendor_name_hint or "Partner",
+            action_url=f"{portal_base}/vendor/onboarding/{invitation.token}",
+            portal_url=portal_base,
+        )
+    except Exception:
+        _logger.exception(
+            "Failed to send AgileTrack welcome email for %s (invitation_id=%s)",
+            invitation.vendor_email,
+            invitation.pk,
+        )
+        raise
+
+
 def resend_vendor_invitation(invitation: VendorInvitation, actor=None) -> dict:
     """
     Re-send the vendor onboarding invitation email for an invitation that is
@@ -2144,7 +2174,7 @@ def resend_vendor_invitation(invitation: VendorInvitation, actor=None) -> dict:
             "This invitation has expired. Extend the expiry date before resending."
         )
 
-    _send_invitation_email(invitation, invitation.invited_by or actor)
+    _send_portal_welcome_email(invitation)
 
     sent_at = timezone.now()
     _build_audit_log(
