@@ -260,6 +260,46 @@ class TestPoint3ResendInvitation:
         # AgileTrack on the left, Horizon on the right.
         assert body.index("agiletrack-logo.png") < body.index("hp.jpg")
 
+    def test_header_logos_keep_their_aspect_ratio(self, settings):
+        """A width/height pair that does not match the file stretches the logo."""
+        import re
+
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        # Intrinsic pixel sizes of the two files served by the portal.
+        natural = {
+            "agiletrack-logo.png": (1024, 429),
+            "hp.jpg": (457, 107),
+        }
+        settings.EMAIL_APP_LOGO_URL = "https://vims.example.com/agiletrack-logo.png"
+        settings.EMAIL_BRAND_LOGO_URL = "https://vims.example.com/hp.jpg"
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/vendor/onboarding/abc123",
+        )
+        body = mail.outbox[0].body
+
+        for filename, (nat_w, nat_h) in natural.items():
+            match = re.search(
+                r'src="[^"]*' + re.escape(filename) + r'"[^>]*?'
+                r'width="(\d+)"\s+height="(\d+)"',
+                body,
+                re.S,
+            )
+            assert match, f"no sized <img> for {filename}"
+            width, height = int(match.group(1)), int(match.group(2))
+            drawn = width / height
+            true = nat_w / nat_h
+            assert abs(drawn - true) / true < 0.02, (
+                f"{filename} is drawn at {width}x{height} "
+                f"(ratio {drawn:.3f}) but is really {nat_w}x{nat_h} "
+                f"(ratio {true:.3f}) - it will look stretched"
+            )
+
     def test_reset_email_was_left_alone(self):
         """A password reset must not announce an application the vendor already uses."""
         from django.core import mail

@@ -604,9 +604,9 @@ def send_vendor_portal_welcome_email(
                 </td>
                 <td align="right" valign="middle">
                   <img src="{_get_logo_url()}" alt="{_BRAND_FULL}"
-                       width="190" height="32"
+                       width="171" height="40"
                        style="display:block;border:0;outline:none;text-decoration:none;
-                              width:190px;height:32px;">
+                              width:171px;height:40px;">
                 </td>
               </tr>
             </table>
