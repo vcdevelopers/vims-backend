@@ -92,6 +92,11 @@ EMAIL_BRAND_LOGO_URL = config(
     "EMAIL_BRAND_LOGO_URL",
     default=f"{FUND_FLOW_BASE_URL.rstrip('/')}/hp.jpg",
 )
+# The product mark, shown beside the Horizon logo in email headers.
+EMAIL_APP_LOGO_URL = config(
+    "EMAIL_APP_LOGO_URL",
+    default=f"{FUND_FLOW_BASE_URL.rstrip('/')}/agiletrack-logo.png",
+)
 VENDOR_FINANCE_RECIPIENTS = config(
     "VENDOR_FINANCE_RECIPIENTS", default="finance@example.com"
 ).split(",")

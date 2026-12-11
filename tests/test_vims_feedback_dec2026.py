@@ -236,6 +236,30 @@ class TestPoint3ResendInvitation:
         assert "partner@example.com" in body, "the Login ID line names the recipient"
         assert "https://vims.example.com/vendor/onboarding/abc123" in body
 
+    def test_welcome_email_header_is_the_two_logos(self, settings):
+        """Header carries the AgileTrack mark and the Horizon logo, not a heading."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        settings.EMAIL_APP_LOGO_URL = "https://vims.example.com/agiletrack-logo.png"
+        settings.EMAIL_BRAND_LOGO_URL = "https://vims.example.com/hp.jpg"
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/vendor/onboarding/abc123",
+        )
+        body = mail.outbox[0].body
+        assert 'alt="AgileTrack"' in body
+        assert "agiletrack-logo.png" in body
+        assert "hp.jpg" in body
+        assert "<h1" not in body, "the header heading was replaced by the logos"
+        assert "Introducing AgileTrack" not in body
+
+        # AgileTrack on the left, Horizon on the right.
+        assert body.index("agiletrack-logo.png") < body.index("hp.jpg")
+
     def test_reset_email_was_left_alone(self):
         """A password reset must not announce an application the vendor already uses."""
         from django.core import mail

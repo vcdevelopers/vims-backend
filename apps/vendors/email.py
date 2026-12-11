@@ -18,6 +18,16 @@ def _get_logo_url() -> str:
         f"{getattr(settings, 'FUND_FLOW_BASE_URL', 'http://localhost:3000').rstrip('/')}/hp.jpg",
     )
 
+def _get_app_logo_url() -> str:
+    """The AgileTrack product mark."""
+    return getattr(
+        settings,
+        "EMAIL_APP_LOGO_URL",
+        f"{getattr(settings, 'FUND_FLOW_BASE_URL', 'http://localhost:3000').rstrip('/')}"
+        "/agiletrack-logo.png",
+    )
+
+
 def _get_logo_html(height: str = "32") -> str:
     return f'<img src="{_get_logo_url()}" alt="Horizon Industrial Parks" style="height:{height}px;width:auto;">'
 
@@ -581,12 +591,25 @@ def send_vendor_portal_welcome_email(
       <table width="560" cellpadding="0" cellspacing="0"
              style="background:#ffffff;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.10);overflow:hidden;">
         <tr>
-          <td style="background:linear-gradient(135deg,#fff7ed 0%,#fffbeb 50%,#fff7ed 100%);
-                     border-bottom:2px solid #fed7aa;padding:28px 40px;">
-            <img src="{_get_logo_url()}" alt="{_BRAND_FULL}" style="height:36px;width:auto;margin-bottom:8px;">
-            <h1 style="margin:8px 0 0;font-size:22px;font-weight:700;color:#7c2d12;line-height:1.3;">
-              Introducing AgileTrack
-            </h1>
+          <td style="background-color:#fff7ed;
+                     background:linear-gradient(135deg,#fff7ed 0%,#fffbeb 50%,#fff7ed 100%);
+                     border-bottom:2px solid #fed7aa;padding:24px 40px;">
+            <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+              <tr>
+                <td align="left" valign="middle">
+                  <img src="{_get_app_logo_url()}" alt="AgileTrack"
+                       width="96" height="40"
+                       style="display:block;border:0;outline:none;text-decoration:none;
+                              width:96px;height:40px;">
+                </td>
+                <td align="right" valign="middle">
+                  <img src="{_get_logo_url()}" alt="{_BRAND_FULL}"
+                       width="190" height="32"
+                       style="display:block;border:0;outline:none;text-decoration:none;
+                              width:190px;height:32px;">
+                </td>
+              </tr>
+            </table>
           </td>
         </tr>
         <tr>
