@@ -550,7 +550,7 @@ def send_vendor_portal_welcome_email(
     action_url: str,
     portal_url: str = "",
     bcc: list[str] | None = None,
-    button_label: str = "Access AgileTrack",
+    button_label: str = "",
 ) -> None:
     """
     The AgileTrack announcement, wording supplied by Horizon.
@@ -562,7 +562,8 @@ def send_vendor_portal_welcome_email(
 
     ``button_label`` is the only thing Horizon varies: the body copy, bullets,
     credentials block and sign-off stay identical whichever link the button
-    carries, so the two sends cannot drift apart.
+    carries, so the two sends cannot drift apart. Left empty it is taken from
+    the link itself, so the button can never name one thing and open another.
 
     ``send_vendor_password_reset_email`` remains the short mail for a vendor who
     asks to reset a password themselves: that one must not introduce AgileTrack,
@@ -571,7 +572,13 @@ def send_vendor_portal_welcome_email(
     from html import escape
 
     safe_name = escape(vendor_name or "Partner")
-    safe_button_label = escape(button_label or "Access AgileTrack")
+    if not button_label:
+        button_label = (
+            "Reset Password"
+            if "/password-reset/" in (action_url or "")
+            else "Access AgileTrack"
+        )
+    safe_button_label = escape(button_label)
     safe_email = escape(vendor_email)
     safe_action_url = escape(action_url, quote=True)
     safe_portal_url = escape(

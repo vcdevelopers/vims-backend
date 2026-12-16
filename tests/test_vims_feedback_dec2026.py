@@ -406,6 +406,35 @@ class TestPoint3ResendInvitation:
         ):
             assert line in reset, f"introduction copy lost: {line!r}"
 
+    def test_button_label_cannot_contradict_the_link(self):
+        """Forgetting the label must not send "Access AgileTrack" to a reset page."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        cases = [
+            ("https://vims.example.com/password-reset/uid/token", "Reset Password"),
+            ("https://vims.example.com/vendor/onboarding/abc123", "Access AgileTrack"),
+        ]
+        for url, expected in cases:
+            mail.outbox.clear()
+            send_vendor_portal_welcome_email(
+                vendor_email="partner@example.com",
+                vendor_name="Partner",
+                action_url=url,
+                portal_url="https://vims.example.com",
+            )
+            body = mail.outbox[0].body
+            assert expected in body, f"{url} should give the {expected!r} button"
+            other = dict(cases)[
+                [u for u, _ in cases if u != url][0]
+            ]
+            assert other not in body, (
+                f"{url} produced a {other!r} button - the button would name "
+                f"one thing and open another"
+            )
+            assert url in body
+
     def test_reset_button_label_is_escaped(self):
         """The label reaches the markup, so it must not be able to inject HTML."""
         from django.core import mail
