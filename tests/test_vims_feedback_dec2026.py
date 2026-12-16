@@ -236,6 +236,40 @@ class TestPoint3ResendInvitation:
         assert "partner@example.com" in body, "the Login ID line names the recipient"
         assert "https://vims.example.com/vendor/onboarding/abc123" in body
 
+    def test_welcome_email_can_copy_horizon_in_blind_carbon(self):
+        """A bulk send copies Horizon without showing them to the vendor."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        watchers = ["jaidev.makhijani@hiparks.com", "sanket.ambekar@hiparks.com"]
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/vendor/login",
+            bcc=watchers,
+        )
+        sent = mail.outbox[0]
+        assert sent.to == ["partner@example.com"]
+        assert sent.bcc == watchers
+        assert sent.cc == [], "the watchers must not be visible to the vendor"
+        for w in watchers:
+            assert w not in sent.body, "a watcher address leaked into the body"
+
+    def test_welcome_email_without_bcc_copies_nobody(self):
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/vendor/login",
+        )
+        assert mail.outbox[0].bcc == []
+
     def test_welcome_email_header_is_the_two_logos(self, settings):
         """Header carries the AgileTrack mark and the Horizon logo, not a heading."""
         from django.core import mail

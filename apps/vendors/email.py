@@ -549,6 +549,7 @@ def send_vendor_portal_welcome_email(
     vendor_name: str,
     action_url: str,
     portal_url: str = "",
+    bcc: list[str] | None = None,
 ) -> None:
     """
     The AgileTrack announcement, wording supplied by Horizon.
@@ -688,6 +689,7 @@ def send_vendor_portal_welcome_email(
         body=html_body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[vendor_email],
+        bcc=list(bcc) if bcc else None,
     )
     email_msg.content_subtype = "html"
     email_msg.send(fail_silently=False)
