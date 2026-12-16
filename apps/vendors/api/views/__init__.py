@@ -98,9 +98,24 @@ from apps.vendors.api.serializers import (
 )
 
 
+from rest_framework.pagination import PageNumberPagination as _PageNumberPagination
+
+
 # ---------------------------------------------------------------------------
 # Internal authenticated endpoints
 # ---------------------------------------------------------------------------
+
+class VendorInvitationPagination(_PageNumberPagination):
+    """Lets the Invited Vendors tab ask for the whole list.
+
+    The project default is 20 with no page_size parameter, so the tab could
+    only ever show its first 20 invitations however many existed, and its
+    badge counted that page rather than the total.
+    """
+    page_size = 200
+    page_size_query_param = "page_size"
+    max_page_size = 5000
+
 
 class VendorInvitationViewSet(viewsets.ModelViewSet):
     """
@@ -108,6 +123,7 @@ class VendorInvitationViewSet(viewsets.ModelViewSet):
     Filters: org, scope_node, status, vendor_email
     """
     permission_classes = [IsAuthenticated]
+    pagination_class = VendorInvitationPagination
     http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self):

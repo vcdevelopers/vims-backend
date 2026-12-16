@@ -236,6 +236,30 @@ class TestPoint3ResendInvitation:
         assert "partner@example.com" in body, "the Login ID line names the recipient"
         assert "https://vims.example.com/vendor/onboarding/abc123" in body
 
+    def test_invited_vendors_list_is_not_capped_at_twenty(self, org, entity, staff_user):
+        """The tab must show every invitation, not just the first page of 20."""
+        import secrets
+
+        from rest_framework.test import APIClient
+
+        from apps.vendors.models import InvitationStatus, VendorInvitation
+
+        for i in range(25):
+            VendorInvitation.objects.create(
+                org=org, scope_node=entity,
+                vendor_email=f"vendor{i}@example.com",
+                invited_by=staff_user, vendor_name_hint=f"Vendor {i}",
+                token=secrets.token_urlsafe(48),
+                status=InvitationStatus.PENDING,
+            )
+        client = APIClient()
+        client.force_authenticate(user=staff_user)
+        res = client.get("/api/v1/vendors/invitations/")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["count"] == 25
+        assert len(body["results"]) == 25, "the list stopped at one page"
+
     def test_welcome_email_can_copy_horizon_in_blind_carbon(self):
         """A bulk send copies Horizon without showing them to the vendor."""
         from django.core import mail
