@@ -550,6 +550,7 @@ def send_vendor_portal_welcome_email(
     action_url: str,
     portal_url: str = "",
     bcc: list[str] | None = None,
+    button_label: str = "Access AgileTrack",
 ) -> None:
     """
     The AgileTrack announcement, wording supplied by Horizon.
@@ -557,15 +558,20 @@ def send_vendor_portal_welcome_email(
     Sent by the Resend button, so a vendor who never acted on the original
     invite gets the introduction to the application rather than a bare repeat.
     ``action_url`` is whatever that vendor needs to open next — the onboarding
-    link for an invited vendor.
+    link for an invited vendor, or a password-reset link.
 
-    The password-reset mails are deliberately left alone: a vendor asking to
-    reset a password already knows what AgileTrack is, so they must not be
-    told it is being introduced.
+    ``button_label`` is the only thing Horizon varies: the body copy, bullets,
+    credentials block and sign-off stay identical whichever link the button
+    carries, so the two sends cannot drift apart.
+
+    ``send_vendor_password_reset_email`` remains the short mail for a vendor who
+    asks to reset a password themselves: that one must not introduce AgileTrack,
+    because they already use it.
     """
     from html import escape
 
     safe_name = escape(vendor_name or "Partner")
+    safe_button_label = escape(button_label or "Access AgileTrack")
     safe_email = escape(vendor_email)
     safe_action_url = escape(action_url, quote=True)
     safe_portal_url = escape(
@@ -641,7 +647,7 @@ def send_vendor_portal_welcome_email(
                      style="display:inline-block;padding:15px 40px;background:#ea580c;color:#ffffff;
                             font-size:16px;font-weight:700;text-align:center;text-decoration:none;
                             border-radius:10px;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(234,88,12,.35);">
-                    Access AgileTrack
+                    {safe_button_label}
                   </a>
                 </td>
               </tr>

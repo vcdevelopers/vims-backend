@@ -374,6 +374,53 @@ class TestPoint3ResendInvitation:
         assert "delighted to introduce" not in body
         assert "Reset Your Vendor Portal Password" in mail.outbox[0].subject
 
+    def test_reset_send_reuses_the_introduction_template_exactly(self):
+        """Horizon wants the same mail with a reset button, so only the button may differ."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        common = dict(
+            vendor_email="partner@example.com",
+            vendor_name="Partner Pvt Ltd",
+            action_url="https://vims.example.com/go",
+            portal_url="https://vims.example.com",
+        )
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(**common)
+        send_vendor_portal_welcome_email(**common, button_label="Reset Password")
+        registration, reset = mail.outbox[0].body, mail.outbox[1].body
+
+        assert mail.outbox[0].subject == mail.outbox[1].subject
+        assert "Reset Password" in reset
+        assert "Access AgileTrack" not in reset
+        # everything either side of the button label is byte-identical
+        assert registration.replace("Access AgileTrack", "Reset Password") == reset
+
+        for line in (
+            "delighted to introduce AgileTrack",
+            "Real-time visibility into the status of your invoices",
+            "set up your\n              login credentials",
+            "To be created by you upon accessing the application.",
+            "Warm regards",
+        ):
+            assert line in reset, f"introduction copy lost: {line!r}"
+
+    def test_reset_button_label_is_escaped(self):
+        """The label reaches the markup, so it must not be able to inject HTML."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_portal_welcome_email
+
+        mail.outbox.clear()
+        send_vendor_portal_welcome_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            action_url="https://vims.example.com/go",
+            button_label='<script>alert(1)</script>',
+        )
+        assert "<script>" not in mail.outbox[0].body
+
     def test_reset_email_can_be_used_without_the_button(self, settings):
         """Outlook often strips styled buttons, so the URL must also be readable."""
         from django.core import mail
