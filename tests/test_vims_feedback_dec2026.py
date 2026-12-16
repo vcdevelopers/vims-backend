@@ -996,6 +996,37 @@ class TestPoint9PasswordReset:
         UserVendorAssignment.objects.create(user=user, vendor=vendor, is_active=True)
         return vendor, user
 
+    def test_admin_reset_uses_the_invitation_wording(self, vendor_with_portal_user):
+        """Horizon sends the reset from the admin screens, so it must match the invite."""
+        from django.core import mail
+
+        from apps.vendors.services import send_vendor_password_reset
+
+        vendor, user = vendor_with_portal_user
+        mail.outbox.clear()
+        send_vendor_password_reset(user, vendor=vendor, introduce_app=True)
+
+        body = mail.outbox[0].body
+        assert "delighted to introduce AgileTrack" in body
+        assert "Reset Password" in body
+        assert "Access AgileTrack" not in body
+        assert "/password-reset/" in body
+
+    def test_vendor_asking_for_a_reset_is_not_sold_the_app(self, vendor_with_portal_user):
+        """A vendor using Forgot Password already knows what AgileTrack is."""
+        from django.core import mail
+
+        from apps.vendors.services import send_vendor_password_reset
+
+        vendor, user = vendor_with_portal_user
+        mail.outbox.clear()
+        send_vendor_password_reset(user, vendor=vendor)      # the default
+
+        body = mail.outbox[0].body
+        assert "delighted to introduce" not in body
+        assert "Reset Your Password" in body
+        assert "/password-reset/" in body
+
     def test_bulk_dry_run_sends_nothing(self, vendor_with_portal_user):
         from apps.vendors.services import send_password_reset_to_all_vendors
 
@@ -1008,10 +1039,19 @@ class TestPoint9PasswordReset:
     def test_bulk_send_reaches_every_vendor(self, vendor_with_portal_user):
         from apps.vendors.services import send_password_reset_to_all_vendors
 
-        with patch("apps.vendors.email.send_vendor_password_reset_email") as send:
+        # the admin screens send the invitation wording with a reset button
+        with patch("apps.vendors.email.send_vendor_portal_welcome_email") as send:
             result = send_password_reset_to_all_vendors()
         assert send.call_count == 1
         assert result["sent"] == 1 and result["failed"] == 0
+
+    def test_bulk_send_can_still_use_the_short_wording(self, vendor_with_portal_user):
+        from apps.vendors.services import send_password_reset_to_all_vendors
+
+        with patch("apps.vendors.email.send_vendor_password_reset_email") as send:
+            result = send_password_reset_to_all_vendors(introduce_app=False)
+        assert send.call_count == 1
+        assert result["sent"] == 1
 
     def test_one_failure_does_not_stop_the_rest(self, org, entity, vendor_with_portal_user):
         from apps.vendors.services import send_password_reset_to_all_vendors
@@ -1024,7 +1064,7 @@ class TestPoint9PasswordReset:
         UserVendorAssignment.objects.create(user=other, vendor=second, is_active=True)
 
         with patch(
-            "apps.vendors.email.send_vendor_password_reset_email",
+            "apps.vendors.email.send_vendor_portal_welcome_email",
             side_effect=[Exception("smtp down"), None],
         ):
             result = send_password_reset_to_all_vendors()

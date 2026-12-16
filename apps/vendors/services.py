@@ -3125,9 +3125,23 @@ def get_vendor_portal_users(vendor_ids=None, include_inactive: bool = False):
     return assignments.order_by("vendor__vendor_name", "user__email")
 
 
-def send_vendor_password_reset(user, vendor=None, requested_by=None) -> None:
-    """Send one vendor portal password reset email and record it."""
-    from apps.vendors.email import send_vendor_password_reset_email
+def send_vendor_password_reset(
+    user, vendor=None, requested_by=None, introduce_app: bool = False
+) -> None:
+    """Send one vendor portal password reset email and record it.
+
+    ``introduce_app`` picks the wording. Horizon sends the reset from the admin
+    screens during the AgileTrack rollout, so there it uses the same mail the
+    vendor was invited with, only with a Reset Password button — the two cannot
+    say different things because they are one template.
+
+    A vendor who asks for a reset themselves gets the short mail instead: they
+    already use AgileTrack and must not be told it is being introduced.
+    """
+    from apps.vendors.email import (
+        send_vendor_password_reset_email,
+        send_vendor_portal_welcome_email,
+    )
 
     if not user.email:
         raise ValueError("Portal user has no email address.")
@@ -3136,11 +3150,25 @@ def send_vendor_password_reset(user, vendor=None, requested_by=None) -> None:
     if not display_name and vendor is not None:
         display_name = vendor.vendor_name or ""
 
-    send_vendor_password_reset_email(
-        vendor_email=user.email,
-        vendor_name=display_name or user.email,
-        reset_url=_vendor_password_reset_url(user),
-    )
+    reset_url = _vendor_password_reset_url(user)
+    if introduce_app:
+        portal_url = (
+            getattr(settings, "VENDOR_PORTAL_BASE_URL", "")
+            or getattr(settings, "FUND_FLOW_BASE_URL", "")
+        ).rstrip("/")
+        # the button label comes from the link, so it reads "Reset Password"
+        send_vendor_portal_welcome_email(
+            vendor_email=user.email,
+            vendor_name=display_name or user.email,
+            action_url=reset_url,
+            portal_url=portal_url,
+        )
+    else:
+        send_vendor_password_reset_email(
+            vendor_email=user.email,
+            vendor_name=display_name or user.email,
+            reset_url=reset_url,
+        )
 
     _build_audit_log(
         user=requested_by,
@@ -3151,6 +3179,7 @@ def send_vendor_password_reset(user, vendor=None, requested_by=None) -> None:
             "target_email": user.email,
             "target_user_id": user.pk,
             "vendor_name": getattr(vendor, "vendor_name", ""),
+            "template": "introduction" if introduce_app else "reset_only",
         },
     )
 
@@ -3160,6 +3189,7 @@ def send_password_reset_to_all_vendors(
     vendor_ids=None,
     include_inactive: bool = False,
     dry_run: bool = False,
+    introduce_app: bool = True,
 ) -> dict:
     """
     Send a password reset email to every vendor portal user (VIMS point 9).
@@ -3211,7 +3241,10 @@ def send_password_reset_to_all_vendors(
     for assignment in recipients:
         try:
             send_vendor_password_reset(
-                assignment.user, vendor=assignment.vendor, requested_by=requested_by
+                assignment.user,
+                vendor=assignment.vendor,
+                requested_by=requested_by,
+                introduce_app=introduce_app,
             )
             sent.append({
                 "vendor_id": assignment.vendor_id,
