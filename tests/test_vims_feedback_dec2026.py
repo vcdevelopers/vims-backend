@@ -374,6 +374,75 @@ class TestPoint3ResendInvitation:
         assert "delighted to introduce" not in body
         assert "Reset Your Vendor Portal Password" in mail.outbox[0].subject
 
+    def test_reset_email_can_be_used_without_the_button(self, settings):
+        """Outlook often strips styled buttons, so the URL must also be readable."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_password_reset_email
+
+        settings.PASSWORD_RESET_TIMEOUT = 259200
+        url = "https://vims.example.com/password-reset/uid/token"
+        mail.outbox.clear()
+        send_vendor_password_reset_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            reset_url=url,
+        )
+        body = " ".join(mail.outbox[0].body.split())
+        # once in the button's href, once as copyable text
+        assert body.count(url) >= 2, "no copyable link outside the button"
+        assert "expires in 3 days" in body, "expiry not stated"
+        assert "did not request this" in body
+
+    def test_reset_email_expiry_follows_the_setting(self, settings):
+        """The stated expiry must come from the setting, not a hardcoded number."""
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_password_reset_email
+
+        settings.PASSWORD_RESET_TIMEOUT = 86400 * 5
+        mail.outbox.clear()
+        send_vendor_password_reset_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            reset_url="https://vims.example.com/password-reset/uid/token",
+        )
+        assert "expires in 5 days" in " ".join(mail.outbox[0].body.split())
+
+    def test_reset_email_logos_keep_their_aspect_ratio(self, settings):
+        """The reset header carries the same two marks as the introduction mail."""
+        import re
+
+        from django.core import mail
+
+        from apps.vendors.email import send_vendor_password_reset_email
+
+        natural = {"agiletrack-logo.png": (1024, 429), "hp.jpg": (457, 107)}
+        settings.EMAIL_APP_LOGO_URL = "https://vims.example.com/agiletrack-logo.png"
+        settings.EMAIL_BRAND_LOGO_URL = "https://vims.example.com/hp.jpg"
+        mail.outbox.clear()
+        send_vendor_password_reset_email(
+            vendor_email="partner@example.com",
+            vendor_name="Partner",
+            reset_url="https://vims.example.com/password-reset/uid/token",
+        )
+        body = mail.outbox[0].body
+
+        for filename, (nat_w, nat_h) in natural.items():
+            match = re.search(
+                r'src="[^"]*' + re.escape(filename) + r'"[^>]*?'
+                r'width="(\d+)"\s+height="(\d+)"',
+                body,
+                re.S,
+            )
+            assert match, f"no sized <img> for {filename} in the reset email"
+            width, height = int(match.group(1)), int(match.group(2))
+            drawn, true = width / height, nat_w / nat_h
+            assert abs(drawn - true) / true < 0.02, (
+                f"{filename} is drawn at {width}x{height} (ratio {drawn:.3f}) "
+                f"but is really {nat_w}x{nat_h} (ratio {true:.3f}) - it will look stretched"
+            )
+
 
 # Point 4 — page-1 answers drive page-2 mandatory fields
 # ---------------------------------------------------------------------------

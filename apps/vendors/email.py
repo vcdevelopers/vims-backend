@@ -711,6 +711,7 @@ def send_vendor_password_reset_email(
 
     safe_name = escape(vendor_name or vendor_email)
     safe_reset_url = escape(reset_url, quote=True)
+    expiry_days = max(1, int(getattr(settings, "PASSWORD_RESET_TIMEOUT", 259200)) // 86400)
 
     subject = f"{_BRAND_FULL} — Reset Your Vendor Portal Password"
     html_body = f"""<!DOCTYPE html>
@@ -724,8 +725,23 @@ def send_vendor_password_reset_email(
         <tr>
           <td style="background:linear-gradient(135deg,#fff7ed 0%,#fffbeb 50%,#fff7ed 100%);
                      border-bottom:2px solid #fed7aa;padding:28px 40px;">
-            <img src="{_get_logo_url()}" alt="{_BRAND_FULL}" style="height:36px;width:auto;margin-bottom:8px;">
-            <h1 style="margin:8px 0 0;font-size:22px;font-weight:700;color:#7c2d12;line-height:1.3;">
+            <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+              <tr>
+                <td align="left" valign="middle">
+                  <img src="{_get_app_logo_url()}" alt="AgileTrack"
+                       width="96" height="40"
+                       style="display:block;border:0;outline:none;text-decoration:none;
+                              width:96px;height:40px;">
+                </td>
+                <td align="right" valign="middle">
+                  <img src="{_get_logo_url()}" alt="{_BRAND_FULL}"
+                       width="171" height="40"
+                       style="display:block;border:0;outline:none;text-decoration:none;
+                              width:171px;height:40px;">
+                </td>
+              </tr>
+            </table>
+            <h1 style="margin:16px 0 0;font-size:22px;font-weight:700;color:#7c2d12;line-height:1.3;">
               Reset Your Password
             </h1>
           </td>
@@ -752,9 +768,18 @@ def send_vendor_password_reset_email(
                 </td>
               </tr>
             </table>
-            <p style="margin:28px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
+            <p style="margin:24px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
+              If the button does not work, copy this link into your browser:<br>
+              <span style="color:#ea580c;word-break:break-all;">{safe_reset_url}</span>
+            </p>
+            <p style="margin:20px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
               <strong>Important:</strong> This link is personal and should not be shared.
-              For security, it will expire automatically.
+              It expires in {expiry_days} days.
+            </p>
+            <p style="margin:12px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
+              If you did not request this, you can ignore this email and your password
+              will stay as it is. For any assistance, please reach out to your respective
+              {_BRAND_FULL} partner.
             </p>
           </td>
         </tr>
