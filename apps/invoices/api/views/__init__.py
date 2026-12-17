@@ -166,6 +166,12 @@ class InvoiceViewSet(ModelViewSet):
 
         return get_object_or_404(Invoice, pk=pk)
 
+    # The title is the heading staff read an invoice by, and the imports carried
+    # typos and stray spacing into it. Correcting that wording changes no figure,
+    # so it is the one field a historical invoice will accept; everything that
+    # affects the books still requires a reversal.
+    HISTORICAL_EDITABLE_FIELDS = {"title"}
+
     def update(self, request, *args, **kwargs):
         """
         Partial/full update requires UPDATE permission or creator status.
@@ -173,18 +179,51 @@ class InvoiceViewSet(ModelViewSet):
         """
         invoice = self.get_object()
         if invoice.entry_source == InvoiceEntrySource.HISTORICAL_IMPORT:
-            return Response(
-                {"detail": "Historical invoices are immutable. Reverse the posting and create a corrected entry."},
-                status=status.HTTP_400_BAD_REQUEST,
+            submitted = set(request.data or {})
+            title_only = (
+                bool(submitted)
+                and submitted <= self.HISTORICAL_EDITABLE_FIELDS
+                and request.method.upper() == "PATCH"
             )
+            if not title_only:
+                return Response(
+                    {"detail": "Historical invoices are immutable. Reverse the posting and create a corrected entry."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         if not user_can_update_invoice(request.user, invoice):
             return Response(
                 {"detail": "You do not have permission to update this invoice."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        return super().update(request, *args, **kwargs)
+
+        previous_title = invoice.title
+        response = super().update(request, *args, **kwargs)
+
+        if (
+            response.status_code == status.HTTP_200_OK
+            and "title" in (request.data or {})
+            and request.data.get("title") != previous_title
+        ):
+            from apps.finance.services import _build_audit_log
+
+            _build_audit_log(
+                user=request.user,
+                action="invoice_title_edited",
+                resource_type="Invoice",
+                resource_id=invoice.pk,
+                metadata={
+                    "from": previous_title,
+                    "to": request.data.get("title"),
+                    "entry_source": invoice.entry_source,
+                },
+            )
+        return response
 
     def partial_update(self, request, *args, **kwargs):
+        # DRF sets this; delegating to update() without it turned every PATCH
+        # into a full replace, so a PATCH was rejected for not resending fields
+        # the caller never meant to change.
+        kwargs["partial"] = True
         return self.update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):

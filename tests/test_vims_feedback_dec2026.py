@@ -1027,6 +1027,38 @@ class TestPoint9PasswordReset:
         assert "Reset Your Password" in body
         assert "/password-reset/" in body
 
+    def test_a_brand_new_portal_user_can_use_a_reset_link(self, org, entity):
+        """Accounts made for the rollout have no password yet - the link must still work."""
+        from django.contrib.auth import authenticate
+        from apps.vendors.services import (
+            _vendor_password_reset_url,
+            ensure_vendor_portal_assignment,
+            ensure_vendor_portal_user,
+        )
+
+        vendor = Vendor.objects.create(
+            org=org, scope_node=entity, vendor_name="Fresh Supplies",
+            email="fresh@example.com",
+        )
+        user, created, _ = ensure_vendor_portal_user(vendor)
+        ensure_vendor_portal_assignment(vendor, user)
+        # a fresh account has an empty password hash: no password can log in yet
+        assert created and not user.check_password("Str0ng-Pass!2026")
+
+        url = _vendor_password_reset_url(user)
+        uid, token = url.rstrip("/").split("/")[-2:]
+
+        client = APIClient()
+        response = client.post(
+            f"/api/v1/auth/password-reset/{uid}/{token}/confirm/",
+            {"password": "Str0ng-Pass!2026", "confirm_password": "Str0ng-Pass!2026"},
+            format="json",
+        )
+        assert response.status_code == 200, response.content
+        user.refresh_from_db()
+        assert user.has_usable_password()
+        assert authenticate(email="fresh@example.com", password="Str0ng-Pass!2026")
+
     def test_bulk_dry_run_sends_nothing(self, vendor_with_portal_user):
         from apps.vendors.services import send_password_reset_to_all_vendors
 
