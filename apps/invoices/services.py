@@ -2336,6 +2336,38 @@ def _invoice_tax_amount(nd: dict) -> Decimal:
     return total_tax_from_breakup(nd)
 
 
+def _invoice_net_amount(nd: dict) -> Decimal:
+    """
+    The figure the budget is consumed against: the invoice value before GST.
+
+    Horizon budgets on the taxable value, because GST is recoverable as input
+    credit — a 25,000 + GST invoice costs the business 25,000. The historical
+    imports were loaded that way, so an uploaded invoice must match or the two
+    halves of the year stop being comparable.
+
+    Prefer the stated subtotal. Fall back to total minus tax when only those
+    were captured, and to the total when there is no tax at all.
+    """
+    def _dec(value):
+        if value in (None, ""):
+            return None
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+
+    subtotal = _dec(nd.get("subtotal_amount"))
+    if subtotal is not None and subtotal > 0:
+        return subtotal
+
+    total = _dec(nd.get("total_amount"))
+    tax = _invoice_tax_amount(nd)
+    if total is not None:
+        net = total - (tax or Decimal("0"))
+        return net if net > 0 else total
+    return Decimal("0")
+
+
 def gst_tax_warnings_for_submission(submission) -> list[dict]:
     """
     Advisory GST place-of-supply warnings for an invoice submission.
@@ -2413,7 +2445,7 @@ def submit_vendor_invoice_submission(submission: VendorInvoiceSubmission, user) 
     invoice = Invoice.objects.create(
         scope_node=submission.scope_node,
         title=nd.get("vendor_invoice_number", "Untitled Invoice"),
-        amount=total,
+        amount=_invoice_net_amount(nd),
         currency=currency,
         vendor=submission.vendor,
         created_by=user,
@@ -2521,7 +2553,7 @@ def submit_vendor_invoice_with_route(
         invoice = Invoice.objects.create(
             scope_node=submission.scope_node,
             title=nd.get("vendor_invoice_number", "Untitled Invoice"),
-            amount=total,
+            amount=_invoice_net_amount(nd),
             currency=nd.get("currency", "INR"),
             vendor=submission.vendor,
             created_by=user,
@@ -2530,7 +2562,7 @@ def submit_vendor_invoice_with_route(
             invoice_date=invoice_date,
             due_date=due_date,
             subtotal_amount=Decimal(str(nd.get("subtotal_amount", 0))),
-            tax_amount=Decimal(str(nd.get("tax_amount", 0))),
+            tax_amount=_invoice_tax_amount(nd),
             description=nd.get("description", ""),
             status=InvoiceStatus.PENDING_WORKFLOW,
             selected_workflow_template=send_to_route.workflow_template,
