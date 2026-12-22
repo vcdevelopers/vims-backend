@@ -303,12 +303,18 @@ class VendorAttachmentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
     def get_file_url(self, obj):
+        # The browser follows this as a plain link, so it carries no
+        # Authorization header. Pointing it at the authenticated download
+        # endpoint made every vendor document fail with 401 - the file was
+        # listed but would not open. Serve the stored file the same way
+        # InvoiceDocumentSerializer does; the download endpoint stays for
+        # callers that can send a token.
         request = self.context.get("request")
         if obj.file:
-            download_path = f"/api/v1/vendors/attachments/{obj.id}/download/"
+            file_path = obj.file.url
             if request:
-                return request.build_absolute_uri(download_path)
-            return download_path
+                return request.build_absolute_uri(file_path)
+            return file_path
         return obj.file_url or ""
 
 

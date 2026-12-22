@@ -1127,3 +1127,77 @@ class TestPoint9PasswordReset:
             "/api/v1/auth/password-reset/request/", {}, format="json"
         )
         assert response.status_code == 400
+
+
+class TestVendorDocumentsOpenInTheBrowser:
+    """
+    The vendor review screen lists a document, you click it, nothing happens.
+
+    file_url was the authenticated download endpoint, but the frontend renders
+    it as a plain <a href>, so the browser sent no Authorization header and the
+    server answered 401. The link has to be something a bare browser request
+    can fetch.
+    """
+
+    @pytest.fixture
+    def submission(self, invitation):
+        return create_or_update_submission_from_manual(
+            invitation, dict(COMPLETE_PAYLOAD), finalize=False
+        )
+
+    def _attachment(self, submission):
+        from django.core.files.base import ContentFile
+        from apps.vendors.models import VendorAttachment
+
+        attachment = VendorAttachment.objects.create(
+            submission=submission,
+            document_type="pan_card",
+            title="PAN Card",
+            file_name="pan.pdf",
+        )
+        attachment.file.save("pan.pdf", ContentFile(b"%PDF-1.4 test"), save=True)
+        return attachment
+
+    def test_file_url_is_not_the_authenticated_endpoint(self, submission):
+        from apps.vendors.api.serializers import VendorAttachmentSerializer
+
+        attachment = self._attachment(submission)
+        url = VendorAttachmentSerializer(attachment).data["file_url"]
+        assert "/download/" not in url, (
+            "file_url points at the token-only endpoint again; a plain link "
+            "to it answers 401 and the document will not open"
+        )
+        assert url, "a stored file must still produce a link"
+
+    def test_file_url_points_at_the_stored_file(self, submission):
+        from apps.vendors.api.serializers import VendorAttachmentSerializer
+
+        attachment = self._attachment(submission)
+        url = VendorAttachmentSerializer(attachment).data["file_url"]
+        assert url == attachment.file.url
+
+    def test_an_external_url_is_still_passed_through(self, submission):
+        from apps.vendors.models import VendorAttachment
+        from apps.vendors.api.serializers import VendorAttachmentSerializer
+
+        attachment = VendorAttachment.objects.create(
+            submission=submission,
+            document_type="pan_card",
+            title="PAN Card",
+            file_name="pan.pdf",
+            file_url="https://example.com/pan.pdf",
+        )
+        data = VendorAttachmentSerializer(attachment).data
+        assert data["file_url"] == "https://example.com/pan.pdf"
+
+    def test_no_file_and_no_url_gives_an_empty_string(self, submission):
+        from apps.vendors.models import VendorAttachment
+        from apps.vendors.api.serializers import VendorAttachmentSerializer
+
+        attachment = VendorAttachment.objects.create(
+            submission=submission,
+            document_type="pan_card",
+            title="PAN Card",
+            file_name="pan.pdf",
+        )
+        assert VendorAttachmentSerializer(attachment).data["file_url"] == ""
