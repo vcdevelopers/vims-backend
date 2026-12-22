@@ -519,11 +519,15 @@ class PublicFinanceTokenView(APIView):
                 instance__subject_type="invoice",
                 instance__subject_id=invoice.id,
             ).select_related("actor_user").order_by("created_at")[:30]:
+                actor = event.actor_user
                 timeline_data.append({
                     "event_type": event.event_type,
-                    "actor_email": (
-                        event.actor_user.email if event.actor_user else None
-                    ),
+                    "actor_email": actor.email if actor else None,
+                    # Finance asked to see who approved, by name - an email
+                    # address alone does not answer "approved by Ronnie?".
+                    "actor_name": (
+                        (actor.get_full_name() or "").strip() or actor.email
+                    ) if actor else None,
                     "created_at": event.created_at,
                     "metadata": event.metadata or {},
                 })

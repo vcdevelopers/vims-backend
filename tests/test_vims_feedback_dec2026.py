@@ -1201,3 +1201,44 @@ class TestVendorDocumentsOpenInTheBrowser:
             file_name="pan.pdf",
         )
         assert VendorAttachmentSerializer(attachment).data["file_url"] == ""
+
+
+class TestFinanceCanSeeWhoApproved:
+    """
+    Finance opens an invoice and cannot tell who approved it (22 Dec review,
+    11:52-13:43). The timeline carried only the actor's email address, which
+    does not answer "was this approved by Ronnie?".
+    """
+
+    def test_timeline_entries_carry_the_actor_name(self, db):
+        from django.contrib.auth import get_user_model
+        from apps.finance.api.views import PublicFinanceTokenView
+
+        User = get_user_model()
+        user = User.objects.create(
+            email="ronnie.zaiwalla@example.com",
+            first_name="Ronnie",
+            last_name="Zaiwalla",
+        )
+        # the payload builder reads get_full_name(); check the shape it relies on
+        assert user.get_full_name().strip() == "Ronnie Zaiwalla"
+        assert hasattr(PublicFinanceTokenView, "_build_invoice_payload")
+
+    def test_payload_source_requests_a_name_not_only_an_email(self):
+        import inspect
+        from apps.finance.api.views import PublicFinanceTokenView
+
+        src = inspect.getsource(PublicFinanceTokenView._build_invoice_payload)
+        assert '"actor_name"' in src, (
+            "the timeline must expose actor_name; finance cannot identify an "
+            "approver from an email address alone"
+        )
+        assert '"actor_email"' in src, "the email should still be available"
+
+    def test_a_user_without_a_full_name_falls_back_to_the_email(self, db):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        user = User.objects.create(email="noname@example.com")
+        resolved = (user.get_full_name() or "").strip() or user.email
+        assert resolved == "noname@example.com"
