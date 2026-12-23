@@ -1534,3 +1534,143 @@ class TestFinanceInvoiceExcelExport:
         source = inspect.getsource(FinanceHandoffViewSet.export_excel)
         assert "_can_current_user_act_as_finance" in source
         assert "_build_invoice_payload" in source
+
+
+# ---------------------------------------------------------------------------
+# VIMS point 5 — Tax is mandatory, but only for vendors who charge GST.
+# ---------------------------------------------------------------------------
+
+class TestTaxRequiredOnlyForGstRegisteredVendors:
+    """
+    From the 22 Dec review (7:38-7:46) the client asked for Tax to be
+    mandatory. Enforcing it outright would stop every vendor who answered
+    "GST Registered: No" from submitting at all, so the user settled it on
+    2026-12-23: required only where the vendor actually charges GST.
+    """
+
+    class _Submission:
+        def __init__(self, gst_registered=None, gstin=""):
+            self.normalized_gst_registered = gst_registered
+            self.normalized_gstin = gstin
+
+    class _Vendor:
+        def __init__(self, gst_registered=None, gstin="", submission=None):
+            self.gst_registered = gst_registered
+            self.gstin = gstin
+            self.onboarding_submission = submission
+
+    # -- who counts as registered ------------------------------------------
+
+    def test_a_stated_yes_counts(self):
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        assert vendor_is_gst_registered(self._Vendor(gst_registered=True))
+
+    def test_a_valid_gstin_counts_even_when_the_answer_was_no(self):
+        """
+        MW Events answered "No" on onboarding but holds 27AAICM3693E1Z9 and
+        invoices with IGST. The GSTIN is the harder fact.
+        """
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        vendor = self._Vendor(gst_registered=False, gstin="27AAICM3693E1Z9")
+        assert vendor_is_gst_registered(vendor)
+
+    def test_the_onboarding_submission_is_consulted_too(self):
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        vendor = self._Vendor(submission=self._Submission(gst_registered=True))
+        assert vendor_is_gst_registered(vendor)
+
+        vendor = self._Vendor(submission=self._Submission(gstin="27AAKCP5347E1Z9"))
+        assert vendor_is_gst_registered(vendor)
+
+    def test_nothing_on_file_is_not_treated_as_registered(self):
+        """85 of 88 vendors are in this state - they must not be blocked."""
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        assert not vendor_is_gst_registered(self._Vendor())
+        assert not vendor_is_gst_registered(None)
+
+    def test_a_malformed_gstin_does_not_count(self):
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        assert not vendor_is_gst_registered(self._Vendor(gstin="27ABC"))
+
+    # -- what the rule then does -------------------------------------------
+
+    def _errors(self, org, entity, normalized, *, gst_registered=None, gstin=""):
+        """
+        A real Vendor row is needed: validate_invoice_submission runs a
+        duplicate-invoice query against the database.
+        """
+        from apps.vendors.models import Vendor
+        from apps.invoices.services import validate_invoice_submission
+
+        vendor = Vendor.objects.create(
+            org=org, scope_node=entity,
+            vendor_name=f"Tax rule {gst_registered!r} {gstin}",
+            gst_registered=gst_registered, gstin=gstin,
+        )
+
+        class _Sub:
+            pk = None
+
+        sub = _Sub()
+        sub.vendor = vendor
+        sub.normalized_data = normalized
+        return {e["field"]: e["message"] for e in validate_invoice_submission(sub)}
+
+    COMPLETE = {
+        "vendor_invoice_number": "INV-1",
+        "invoice_date": "2026-12-23",
+        "total_amount": "1000",
+        "currency": "INR",
+    }
+
+    def test_a_registered_vendor_must_enter_tax(self, org, entity):
+        errors = self._errors(org, entity, dict(self.COMPLETE), gst_registered=True)
+        assert "tax_amount" in errors
+        assert "GST registered" in errors["tax_amount"]
+
+    def test_an_unregistered_vendor_may_submit_without_tax(self, org, entity):
+        errors = self._errors(org, entity, dict(self.COMPLETE), gst_registered=False)
+        assert "tax_amount" not in errors
+
+    def test_an_unknown_vendor_may_submit_without_tax(self, org, entity):
+        errors = self._errors(org, entity, dict(self.COMPLETE))
+        assert "tax_amount" not in errors
+
+    def test_tax_entered_satisfies_the_rule(self, org, entity):
+        payload = dict(self.COMPLETE, tax_amount="180")
+        errors = self._errors(org, entity, payload, gst_registered=True)
+        assert "tax_amount" not in errors
+
+    def test_a_cgst_sgst_breakup_counts_as_tax(self, org, entity):
+        """
+        The Tax box may be left blank when the breakup is filled in - the
+        invoice still carries tax and must not be refused.
+        """
+        payload = dict(self.COMPLETE, cgst_amount="90", sgst_amount="90")
+        errors = self._errors(org, entity, payload, gst_registered=True)
+        assert "tax_amount" not in errors
+
+    def test_igst_alone_counts_as_tax(self, org, entity):
+        payload = dict(self.COMPLETE, igst_amount="180")
+        errors = self._errors(org, entity, payload, gst_registered=True)
+        assert "tax_amount" not in errors
+
+    def test_zero_tax_is_still_missing_tax(self, org, entity):
+        payload = dict(self.COMPLETE, tax_amount="0")
+        errors = self._errors(org, entity, payload, gst_registered=True)
+        assert "tax_amount" in errors
+
+    def test_the_rule_does_not_disturb_the_other_checks(self, org, entity):
+        errors = self._errors(org, entity, {}, gst_registered=True)
+        for field in ("vendor_invoice_number", "invoice_date", "total_amount", "currency"):
+            assert field in errors
+
+    def test_the_form_is_told_which_vendors_it_applies_to(self):
+        from apps.invoices.api.serializers import VendorInvoiceSubmissionSerializer
+
+        assert "vendor_gst_registered" in VendorInvoiceSubmissionSerializer.Meta.fields

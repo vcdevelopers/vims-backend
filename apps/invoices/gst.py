@@ -323,6 +323,40 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
 validate_gst_tax_type = gst_tax_warnings
 
 
+def vendor_is_gst_registered(vendor) -> bool:
+    """
+    True when this vendor charges GST.
+
+    The onboarding answer alone is not trustworthy: MW Events answered "No"
+    while holding a valid GSTIN and invoicing with IGST. A valid GSTIN is
+    itself proof of registration, so either signal is enough.
+
+    When neither is on file the honest answer is "unknown", and this returns
+    False — callers use it to decide whether to *demand* tax, so an unknown
+    vendor must never be blocked on the strength of a guess.
+    """
+    if vendor is None:
+        return False
+
+    submission = getattr(vendor, "onboarding_submission", None)
+
+    for stated in (
+        getattr(vendor, "gst_registered", None),
+        getattr(submission, "normalized_gst_registered", None) if submission else None,
+    ):
+        if stated is True:
+            return True
+
+    for gstin in (
+        getattr(vendor, "gstin", ""),
+        getattr(submission, "normalized_gstin", "") if submission else "",
+    ):
+        if is_valid_gstin(gstin):
+            return True
+
+    return False
+
+
 def gst_context(vendor, scope_node=None) -> dict:
     """
     What the UI needs to show the right tax fields before anything is typed.

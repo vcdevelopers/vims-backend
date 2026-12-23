@@ -271,6 +271,18 @@ class VendorInvoiceSubmissionSerializer(serializers.ModelSerializer):
     # shows them as a pop-up the user can acknowledge (VIMS point 8).
     gst_warnings = serializers.SerializerMethodField()
 
+    # Whether Tax is mandatory on this submission. The form needs it to mark
+    # the field required for GST registered vendors only.
+    vendor_gst_registered = serializers.SerializerMethodField()
+
+    def get_vendor_gst_registered(self, obj) -> bool:
+        from apps.invoices.gst import vendor_is_gst_registered
+
+        try:
+            return vendor_is_gst_registered(obj.vendor)
+        except Exception:
+            return False
+
     def get_gst_warnings(self, obj) -> list:
         from apps.invoices.services import gst_tax_warnings_for_submission
 
@@ -282,7 +294,7 @@ class VendorInvoiceSubmissionSerializer(serializers.ModelSerializer):
     class Meta:
         model = VendorInvoiceSubmission
         fields = [
-            "id", "vendor", "vendor_name",
+            "id", "vendor", "vendor_name", "vendor_gst_registered",
             "submitted_by", "submitted_by_name",
             "scope_node", "scope_node_name",
             "status",

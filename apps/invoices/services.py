@@ -2310,6 +2310,20 @@ def validate_invoice_submission(submission: VendorInvoiceSubmission) -> list[dic
     if not nd.get("currency"):
         errors.append({"field": "currency", "message": "Currency is required."})
 
+    # Tax — mandatory only for vendors who charge GST (user decision,
+    # 2026-12-23). A vendor who is not registered legitimately invoices with
+    # no tax at all, and demanding it would stop them submitting. The breakup
+    # counts: CGST + SGST entered with the Tax box left blank is still tax.
+    from apps.invoices.gst import vendor_is_gst_registered
+
+    if vendor_is_gst_registered(vendor):
+        tax = _invoice_tax_amount(nd)
+        if not tax or tax <= 0:
+            errors.append({
+                "field": "tax_amount",
+                "message": "Tax is required because this vendor is GST registered.",
+            })
+
     # The GST place-of-supply check is deliberately NOT added here. It is a
     # warning shown to the user, not a reason to refuse a submission
     # (VIMS point 8) — see gst_tax_warnings_for_submission below.
