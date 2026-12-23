@@ -126,6 +126,67 @@ def state_code_from_name(name: str | None) -> str:
     return ""
 
 
+#: normalized_data keys that may carry the invoice's own place of supply.
+PLACE_OF_SUPPLY_KEYS = ("place_of_supply", "place_of_supply_state", "pos")
+
+
+def resolve_state_in_text(value: str | None) -> str:
+    """
+    Find a state in a free-text "Place of Supply" value.
+
+    Extraction picks up neighbouring words — real examples from Horizon's
+    invoices are "MaharashtraTax Invoi" and "Mumbai  Bill Date" — so an exact
+    lookup is not enough. Try the whole value, then its start, then any known
+    name inside it, longest first so "Andhra Pradesh" is not beaten by a
+    shorter alias sitting within it.
+
+    Two-letter aliases such as "ap" or "mh" are only honoured when they are
+    the entire value, so a stray word cannot be read as a state.
+    """
+    normalized = normalize_state(value)
+    if not normalized:
+        return ""
+
+    direct = state_code_from_name(normalized)
+    if direct:
+        return direct
+
+    names: dict[str, str] = dict(_STATE_ALIASES)
+    for code, name in GST_STATE_CODES.items():
+        names.setdefault(normalize_state(name), code)
+
+    longest = sorted(names, key=len, reverse=True)
+    for name in longest:
+        if len(name) >= 4 and normalized.startswith(name):
+            return names[name]
+    for name in longest:
+        if len(name) >= 4 and re.search(rf"\b{re.escape(name)}\b", normalized):
+            return names[name]
+    return ""
+
+
+def place_of_supply_code(normalized_data: dict, scope_node=None) -> tuple[str, str]:
+    """
+    Where this supply is received, and how we know.
+
+    Returns ``(state_code, source)`` with source either ``"invoice"`` — the
+    invoice states it, which is the authority — or ``"configured"``, meaning
+    we fell back to a setting and are really only assuming.
+
+    The distinction matters. Horizon receives supplies in several states:
+    VSol4U bills place of supply Maharashtra with CGST+SGST and Karnataka
+    with IGST, both correctly. Judging those against one configured home
+    state would flag correct invoices as wrong, so callers must not compare
+    states on a "configured" answer.
+    """
+    data = normalized_data or {}
+    for key in PLACE_OF_SUPPLY_KEYS:
+        code = resolve_state_in_text(data.get(key))
+        if code:
+            return code, "invoice"
+    return home_state_code(scope_node), "configured"
+
+
 def is_valid_gstin(gstin: str | None) -> bool:
     if not gstin:
         return False
@@ -285,7 +346,16 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
         })
 
     vendor_code = vendor_state_code(vendor)
-    home_code = home_state_code(scope_node)
+    home_code, pos_source = place_of_supply_code(data, scope_node)
+
+    if pos_source != "invoice":
+        # We would only be guessing where the supply was received. Horizon
+        # takes supplies in several states, so comparing against a configured
+        # default would condemn correct invoices — VSol4U's Karnataka bills
+        # carry IGST and are right. The structural checks above still stand;
+        # the state comparison is skipped.
+        return warnings
+
     expected = expected_tax_type(vendor_code, home_code)
     if not expected:
         return warnings  # vendor state unknown — do not guess
@@ -299,9 +369,10 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
             "field": "cgst_amount" if has_cgst else "sgst_amount",
             "title": "This looks like an inter-state supply",
             "message": (
-                f"The vendor is registered in {vendor_state} and the place of "
-                f"supply is {home_state}, so IGST would normally apply rather "
-                "than CGST/SGST. Please check before continuing."
+                f"The vendor is registered in {vendor_state} and this invoice "
+                f"states the place of supply as {home_state}, so IGST would "
+                "normally apply rather than CGST/SGST. Please check before "
+                "continuing."
             ),
         })
     elif expected == "intra" and has_igst:
@@ -310,8 +381,9 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
             "field": "igst_amount",
             "title": "This looks like an intra-state supply",
             "message": (
-                f"The vendor and the place of supply are both in {home_state}, "
-                "so CGST and SGST would normally apply rather than IGST. "
+                f"The vendor is registered in {vendor_state} and this invoice "
+                f"states the place of supply as {home_state} — the same state "
+                "— so CGST and SGST would normally apply rather than IGST. "
                 "Please check before continuing."
             ),
         })
@@ -357,14 +429,15 @@ def vendor_is_gst_registered(vendor) -> bool:
     return False
 
 
-def gst_context(vendor, scope_node=None) -> dict:
+def gst_context(vendor, scope_node=None, normalized_data: dict | None = None) -> dict:
     """
     What the UI needs to show the right tax fields before anything is typed.
     """
     vendor_code = vendor_state_code(vendor)
-    home_code = home_state_code(scope_node)
-    expected = expected_tax_type(vendor_code, home_code)
+    home_code, pos_source = place_of_supply_code(normalized_data, scope_node)
+    expected = expected_tax_type(vendor_code, home_code) if pos_source == "invoice" else ""
     return {
+        "place_of_supply_source": pos_source,
         "vendor_state_code": vendor_code,
         "vendor_state": state_name(vendor_code),
         "place_of_supply_state_code": home_code,

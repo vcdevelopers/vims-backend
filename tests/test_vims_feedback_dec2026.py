@@ -766,7 +766,11 @@ class TestPoint8GstPlaceOfSupply:
         from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="29ABCDE1234F1Z5")  # Karnataka
-        errors = gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        errors = gst_tax_warnings(
+            {"place_of_supply": "Maharashtra",
+             "cgst_amount": 900, "sgst_amount": 900},
+            vendor,
+        )
         assert len(errors) == 1
         assert "IGST would normally apply" in errors[0]["message"]
         assert "Karnataka" in errors[0]["message"]
@@ -781,7 +785,9 @@ class TestPoint8GstPlaceOfSupply:
         from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(gstin="27ABCDE1234F1Z5")
-        errors = gst_tax_warnings({"igst_amount": 1800}, vendor)
+        errors = gst_tax_warnings(
+            {"place_of_supply": "Maharashtra", "igst_amount": 1800}, vendor
+        )
         assert len(errors) == 1
         assert "CGST and SGST would normally apply" in errors[0]["message"]
 
@@ -828,7 +834,11 @@ class TestPoint8GstPlaceOfSupply:
         from apps.invoices.gst import gst_tax_warnings
 
         vendor = self.FakeVendor(state="Bangalore")
-        errors = gst_tax_warnings({"cgst_amount": 900, "sgst_amount": 900}, vendor)
+        errors = gst_tax_warnings(
+            {"place_of_supply": "Maharashtra",
+             "cgst_amount": 900, "sgst_amount": 900},
+            vendor,
+        )
         assert any("IGST would normally apply" in e["message"] for e in errors)
 
     def test_unknown_vendor_state_never_blocks(self):
@@ -874,7 +884,8 @@ class TestPoint8GstCheckEndpoint:
         _, client = karnataka_vendor
         response = client.post(
             self.URL,
-            {"normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+            {"normalized_data": {"place_of_supply": "Maharashtra",
+                                 "cgst_amount": 900, "sgst_amount": 900}},
             format="json",
         )
         assert response.status_code == 200
@@ -897,7 +908,9 @@ class TestPoint8GstCheckEndpoint:
         """The form holds the fields flat; both shapes must work."""
         _, client = karnataka_vendor
         response = client.post(
-            self.URL, {"cgst_amount": 900, "sgst_amount": 900}, format="json"
+            self.URL,
+            {"place_of_supply": "Maharashtra", "cgst_amount": 900, "sgst_amount": 900},
+            format="json",
         )
         assert response.status_code == 200
         assert len(response.data["warnings"]) == 1
@@ -932,7 +945,8 @@ class TestPoint8GstCheckEndpoint:
         response = client_auth.post(
             self.URL,
             {"vendor": vendor.pk,
-             "normalized_data": {"cgst_amount": 900, "sgst_amount": 900}},
+             "normalized_data": {"place_of_supply": "Maharashtra",
+                                 "cgst_amount": 900, "sgst_amount": 900}},
             format="json",
         )
         assert response.status_code == 200
@@ -1674,3 +1688,194 @@ class TestTaxRequiredOnlyForGstRegisteredVendors:
         from apps.invoices.api.serializers import VendorInvoiceSubmissionSerializer
 
         assert "vendor_gst_registered" in VendorInvoiceSubmissionSerializer.Meta.fields
+
+
+# ---------------------------------------------------------------------------
+# VIMS points 7 and 13 — place of supply comes off the invoice, not a setting.
+# ---------------------------------------------------------------------------
+
+class TestPlaceOfSupplyIsReadFromTheInvoice:
+    """
+    Horizon receives supplies in several states. VSol4U bills place of supply
+    Maharashtra with CGST+SGST and Karnataka with IGST, both correctly, so a
+    single configured home state would condemn correct invoices. The invoice's
+    own statement is the authority (decided 2026-12-23).
+    """
+
+    class _Vendor:
+        def __init__(self, gstin):
+            self.gstin = gstin
+            self.onboarding_submission = None
+            self.state = ""
+            self.region = ""
+
+    MAHARASHTRA_VENDOR = "27AAGCV8375G1ZT"   # VSol4U
+    KARNATAKA_VENDOR = "29ABCDE1234F1Z5"
+
+    # -- reading the state out of a messy value ----------------------------
+
+    def test_a_clean_state_name_resolves(self):
+        from apps.invoices.gst import resolve_state_in_text
+
+        assert resolve_state_in_text("Karnataka") == "29"
+        assert resolve_state_in_text("Haryana") == "06"
+
+    def test_extraction_debris_is_tolerated(self):
+        """Real values seen on Horizon's invoices."""
+        from apps.invoices.gst import resolve_state_in_text
+
+        assert resolve_state_in_text("MaharashtraTax Invoi") == "27"
+        assert resolve_state_in_text("Mumbai  Bill Date") == "27"
+
+    def test_a_city_resolves_to_its_state(self):
+        from apps.invoices.gst import resolve_state_in_text
+
+        assert resolve_state_in_text("Bengaluru") == "29"
+
+    def test_an_unrecognised_value_resolves_to_nothing(self):
+        from apps.invoices.gst import resolve_state_in_text
+
+        assert resolve_state_in_text("") == ""
+        assert resolve_state_in_text(None) == ""
+        assert resolve_state_in_text("See annexure") == ""
+
+    def test_a_two_letter_alias_only_counts_on_its_own(self):
+        """'ap' inside a sentence must not be read as Andhra Pradesh."""
+        from apps.invoices.gst import resolve_state_in_text
+
+        assert resolve_state_in_text("AP") == "37"
+        assert resolve_state_in_text("as per the ap annexure attached") == ""
+
+    # -- where the answer came from ----------------------------------------
+
+    def test_the_invoice_wins_over_the_setting(self, settings):
+        from apps.invoices.gst import place_of_supply_code
+
+        settings.GST_HOME_STATE_CODE = "27"
+        code, source = place_of_supply_code({"place_of_supply": "Karnataka"})
+        assert (code, source) == ("29", "invoice")
+
+    def test_without_the_invoice_we_are_only_assuming(self, settings):
+        from apps.invoices.gst import place_of_supply_code
+
+        settings.GST_HOME_STATE_CODE = "27"
+        code, source = place_of_supply_code({})
+        assert (code, source) == ("27", "configured")
+
+    # -- the warnings themselves -------------------------------------------
+
+    def _warn(self, payload, vendor_gstin):
+        from apps.invoices.gst import gst_tax_warnings
+
+        return [w["code"] for w in gst_tax_warnings(payload, self._Vendor(vendor_gstin))]
+
+    def test_silent_when_the_invoice_does_not_say(self, settings):
+        """
+        The regression that mattered: judging against a configured default
+        flagged VSol4U's correct Karnataka invoices.
+        """
+        settings.GST_TAX_TYPE_VALIDATION = True
+        settings.GST_HOME_STATE_CODE = "27"
+        codes = self._warn({"igst_amount": "6300"}, self.MAHARASHTRA_VENDOR)
+        assert codes == []
+
+    def test_vsol4u_karnataka_with_igst_is_accepted(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"place_of_supply": "Karnataka", "igst_amount": "6300"}
+        assert self._warn(payload, self.MAHARASHTRA_VENDOR) == []
+
+    def test_vsol4u_maharashtra_with_cgst_sgst_is_accepted(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"place_of_supply": "Maharashtra",
+                   "cgst_amount": "3150", "sgst_amount": "3150"}
+        assert self._warn(payload, self.MAHARASHTRA_VENDOR) == []
+
+    def test_vsol4u_haryana_with_cgst_sgst_is_flagged(self, settings):
+        """Submission 55 — a Maharashtra vendor supplying Haryana owes IGST."""
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"place_of_supply": "Haryana",
+                   "cgst_amount": "2250", "sgst_amount": "2250"}
+        assert self._warn(payload, self.MAHARASHTRA_VENDOR) == ["inter_state_expects_igst"]
+
+    def test_mw_events_igst_within_maharashtra_is_flagged(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"place_of_supply": "Maharashtra", "igst_amount": "100433"}
+        assert self._warn(payload, "27AAICM3693E1Z9") == ["intra_state_expects_cgst_sgst"]
+
+    def test_structural_checks_still_run_without_a_place_of_supply(self, settings):
+        """IGST and CGST on one invoice is wrong wherever the supply landed."""
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"cgst_amount": "100", "sgst_amount": "100", "igst_amount": "200"}
+        assert self._warn(payload, self.MAHARASHTRA_VENDOR) == ["igst_with_cgst_sgst"]
+
+    def test_the_flag_still_silences_everything(self, settings):
+        settings.GST_TAX_TYPE_VALIDATION = False
+        payload = {"place_of_supply": "Haryana",
+                   "cgst_amount": "2250", "sgst_amount": "2250"}
+        assert self._warn(payload, self.MAHARASHTRA_VENDOR) == []
+
+    def test_the_message_says_the_invoice_is_the_source(self, settings):
+        from apps.invoices.gst import gst_tax_warnings
+
+        settings.GST_TAX_TYPE_VALIDATION = True
+        payload = {"place_of_supply": "Haryana",
+                   "cgst_amount": "2250", "sgst_amount": "2250"}
+        message = gst_tax_warnings(payload, self._Vendor(self.MAHARASHTRA_VENDOR))[0]["message"]
+        assert "this invoice states the place of supply" in message
+        assert "Haryana" in message and "Maharashtra" in message
+
+    # -- extraction ---------------------------------------------------------
+
+    def test_the_pdf_extractor_captures_the_line(self):
+        from apps.invoices.services import _extract_from_text_with_regex
+
+        text = "Tax Invoice\nGSTIN : 27AAGCV8375G1ZT\nPlace of Supply : Karnataka\n"
+        assert _extract_from_text_with_regex(text).get("place_of_supply", "").strip() == "Karnataka"
+
+    def test_an_old_submission_recovers_it_from_the_stored_text(self, settings):
+        """
+        Everything already in the system was extracted before place_of_supply
+        was captured, but the line is still in the stored text.
+        """
+        from apps.invoices.services import gst_tax_warnings_for_submission
+
+        settings.GST_TAX_TYPE_VALIDATION = True
+
+        class _Sub:
+            normalized_data = {"cgst_amount": "2250", "sgst_amount": "2250"}
+            raw_extracted_data = {
+                "raw_text": "Tax Invoice\nPlace of Supply : Haryana\nTotal 29500"
+            }
+            scope_node = None
+
+        sub = _Sub()
+        sub.vendor = self._Vendor(self.MAHARASHTRA_VENDOR)
+        codes = [w["code"] for w in gst_tax_warnings_for_submission(sub)]
+        assert codes == ["inter_state_expects_igst"]
+
+    def test_a_submission_with_no_stored_text_stays_silent(self, settings):
+        from apps.invoices.services import gst_tax_warnings_for_submission
+
+        settings.GST_TAX_TYPE_VALIDATION = True
+
+        class _Sub:
+            normalized_data = {"cgst_amount": "2250", "sgst_amount": "2250"}
+            raw_extracted_data = {}
+            scope_node = None
+
+        sub = _Sub()
+        sub.vendor = self._Vendor(self.MAHARASHTRA_VENDOR)
+        assert gst_tax_warnings_for_submission(sub) == []
+
+    def test_the_context_endpoint_reports_its_source(self):
+        from apps.invoices.gst import gst_context
+
+        ctx = gst_context(self._Vendor(self.MAHARASHTRA_VENDOR),
+                          normalized_data={"place_of_supply": "Karnataka"})
+        assert ctx["place_of_supply_source"] == "invoice"
+        assert ctx["place_of_supply_state"] == "Karnataka"
+        assert ctx["expected_taxes"] == ["IGST"]
+
+        ctx = gst_context(self._Vendor(self.MAHARASHTRA_VENDOR))
+        assert ctx["place_of_supply_source"] == "configured"
+        assert ctx["expected_taxes"] == []

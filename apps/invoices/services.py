@@ -1517,6 +1517,12 @@ _PDF_REGEX_PATTERNS: list[tuple[str, str]] = [
     ("tax_amount",
      r"(?:total\s*tax\s*amount|tax\s*amount|gst\s*amount|vat\s*amount)"
      r"[^\d\n]*([\d,]+\.?\d*)"),
+    # The invoice's own statement of where the supply is received. This is
+    # the authority for CGST+SGST vs IGST, so it is captured verbatim and
+    # resolved to a state later — the value often runs into neighbouring
+    # words ("MaharashtraTax Invoi"), which the resolver copes with.
+    ("place_of_supply",
+     r"place\s*of\s*supply\s*[:\-]?\s*([A-Za-z][A-Za-z &]{2,40})"),
     ("bill_to_name",
      r"(?:bill\s*to|billed\s*to|invoiced\s*to|client)[:\s]*\n?\s*([A-Z][A-Za-z0-9\s,\.&]{3,60})"),
     ("vendor_name",
@@ -2390,10 +2396,26 @@ def gst_tax_warnings_for_submission(submission) -> list[dict]:
     submission, they are surfaced to the user as a prompt that can be
     acknowledged and continued past.
     """
-    from apps.invoices.gst import gst_tax_warnings
+    from apps.invoices.gst import PLACE_OF_SUPPLY_KEYS, gst_tax_warnings
+
+    data = dict(submission.normalized_data or {})
+
+    # Submissions uploaded before place_of_supply was extracted still have it
+    # in their stored text. Recover it from there rather than leaving the
+    # check blind on everything already in the system.
+    if not any(data.get(key) for key in PLACE_OF_SUPPLY_KEYS):
+        raw_text = (submission.raw_extracted_data or {}).get("raw_text") or ""
+        if raw_text:
+            match = re.search(
+                r"place\s*of\s*supply\s*[:\-]?\s*([A-Za-z][A-Za-z &]{2,40})",
+                raw_text,
+                re.IGNORECASE,
+            )
+            if match:
+                data["place_of_supply"] = match.group(1).strip()
 
     return gst_tax_warnings(
-        submission.normalized_data or {},
+        data,
         getattr(submission, "vendor", None),
         scope_node=getattr(submission, "scope_node", None),
     )
