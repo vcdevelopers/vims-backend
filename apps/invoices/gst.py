@@ -306,8 +306,21 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
     judge, so an unknown state never raises a false prompt.
     """
     warnings: list[dict] = []
-    if not getattr(settings, "GST_TAX_TYPE_VALIDATION", False):
-        return warnings  # place of supply not confirmed yet — check stays dormant
+
+    # Two switches, because the checks below rest on two different things.
+    #
+    # The structural ones -- IGST together with CGST/SGST, half a pair, an
+    # unequal pair -- are facts of GST arithmetic. They hold whatever Horizon's
+    # registration turns out to be, so they are on by default.
+    #
+    # Deciding *which* of the two should have been charged needs the place of
+    # supply, and Anurag asked (0:06:28 on 22 Dec) for that rule to be
+    # reconfirmed before it is enforced. That half stays off.
+    structural_on = getattr(settings, "GST_STRUCTURAL_VALIDATION", True)
+    place_of_supply_on = getattr(settings, "GST_TAX_TYPE_VALIDATION", False)
+
+    if not (structural_on or place_of_supply_on):
+        return warnings
 
     data = normalized_data or {}
 
@@ -319,7 +332,7 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
     if not (has_cgst or has_sgst or has_igst):
         return warnings  # single tax_amount only — nothing to cross-check
 
-    if has_igst and (has_cgst or has_sgst):
+    if structural_on and has_igst and (has_cgst or has_sgst):
         warnings.append({
             "code": "igst_with_cgst_sgst",
             "field": "igst_amount",
@@ -332,7 +345,7 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
         })
         return warnings
 
-    if has_cgst != has_sgst:
+    if structural_on and has_cgst != has_sgst:
         missing = "SGST" if has_cgst else "CGST"
         warnings.append({
             "code": "incomplete_cgst_sgst_pair",
@@ -344,6 +357,25 @@ def gst_tax_warnings(normalized_data: dict, vendor, scope_node=None) -> list[dic
                 "continuing."
             ),
         })
+
+    # CGST and SGST are two halves of a single rate, so they are always equal.
+    # A rupee of slack for rounding; anything wider is a typo or a real error.
+    if structural_on and has_cgst and has_sgst:
+        gap = abs(breakup["cgst"] - breakup["sgst"])
+        if gap > Decimal("1"):
+            warnings.append({
+                "code": "cgst_sgst_unequal",
+                "field": "sgst_amount",
+                "title": "CGST and SGST do not match",
+                "message": (
+                    f"CGST is {breakup['cgst']:,.2f} and SGST is "
+                    f"{breakup['sgst']:,.2f}. They are two halves of one rate "
+                    "and are normally equal. Please check before continuing."
+                ),
+            })
+
+    if not place_of_supply_on:
+        return warnings
 
     vendor_code = vendor_state_code(vendor)
     home_code, pos_source = place_of_supply_code(data, scope_node)

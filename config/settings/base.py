@@ -180,6 +180,12 @@ SIMPLE_JWT = {
 # GST_HOME_STATE_CODE below is confirmed correct.
 GST_TAX_TYPE_VALIDATION = config("GST_TAX_TYPE_VALIDATION", default=False, cast=bool)
 
+# The structural half of the same check: IGST together with CGST/SGST, half a
+# pair, or a pair that is not equal. These need only the numbers on the
+# invoice -- no place of supply, no registration list -- so they are on. Like
+# the above they only ever warn; nothing is rejected.
+GST_STRUCTURAL_VALIDATION = config("GST_STRUCTURAL_VALIDATION", default=True, cast=bool)
+
 GST_HOME_STATE_CODE = config("GST_HOME_STATE_CODE", default="27")
 
 # Optional per-entity override when Horizon entities are registered in more

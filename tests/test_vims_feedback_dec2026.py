@@ -1879,3 +1879,136 @@ class TestPlaceOfSupplyIsReadFromTheInvoice:
         ctx = gst_context(self._Vendor(self.MAHARASHTRA_VENDOR))
         assert ctx["place_of_supply_source"] == "configured"
         assert ctx["expected_taxes"] == []
+
+
+class TestTheGstSwitchIsSplitInTwo:
+    """
+    "IGST and CGST/SGST together" is arithmetic -- true whatever Horizon's
+    registration turns out to be. "Which of the two applies" needs the place
+    of supply, which Anurag has not confirmed. They were one switch, so the
+    safe half could not run without the half that waits on him.
+    """
+
+    MAHARASHTRA_VENDOR = "27AAGCV8375G1ZT"
+
+    class _Vendor:
+        def __init__(self, gstin):
+            self.gstin = gstin
+            self.gst_registered = True
+            self.onboarding_submission = None
+            self.vendor_name = "Test Vendor"
+
+    def codes(self, data, **flags):
+        from django.test import override_settings
+        from apps.invoices.gst import gst_tax_warnings
+
+        with override_settings(**flags):
+            return [
+                w["code"]
+                for w in gst_tax_warnings(data, self._Vendor(self.MAHARASHTRA_VENDOR))
+            ]
+
+    # --- the structural half runs with the place-of-supply switch off -------
+
+    def test_both_tax_types_is_flagged_without_the_other_switch(self):
+        """The case the user hit: CGST 1, SGST 1 and IGST 1 all accepted."""
+        data = {"cgst_amount": "1", "sgst_amount": "1", "igst_amount": "1"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == ["igst_with_cgst_sgst"]
+
+    def test_half_a_pair_is_flagged_without_the_other_switch(self):
+        data = {"cgst_amount": "900"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == ["incomplete_cgst_sgst_pair"]
+
+    def test_an_unequal_pair_is_flagged(self):
+        data = {"cgst_amount": "900", "sgst_amount": "700"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == ["cgst_sgst_unequal"]
+
+    def test_an_equal_pair_is_not_flagged(self):
+        data = {"cgst_amount": "900", "sgst_amount": "900"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    def test_a_rupee_of_rounding_is_allowed(self):
+        data = {"cgst_amount": "900.40", "sgst_amount": "900.00"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    def test_igst_alone_is_not_flagged(self):
+        data = {"igst_amount": "1800"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    def test_a_plain_tax_amount_is_not_flagged(self):
+        """Most vendors enter one Tax figure and no breakup. Leave them be."""
+        data = {"tax_amount": "1800"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    # --- the place-of-supply half stays behind its own switch ---------------
+
+    def test_place_of_supply_stays_silent_while_its_switch_is_off(self):
+        """A Maharashtra vendor billing Haryana with CGST/SGST: wrong, but not
+        ours to say until Anurag confirms the rule."""
+        data = {
+            "cgst_amount": "2250",
+            "sgst_amount": "2250",
+            "place_of_supply": "Haryana",
+        }
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    def test_place_of_supply_speaks_once_its_switch_is_on(self):
+        data = {
+            "cgst_amount": "2250",
+            "sgst_amount": "2250",
+            "place_of_supply": "Haryana",
+        }
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=True, GST_TAX_TYPE_VALIDATION=True
+        ) == ["inter_state_expects_igst"]
+
+    # --- each switch can be turned off on its own ---------------------------
+
+    def test_turning_the_structural_half_off_silences_only_it(self):
+        data = {
+            "cgst_amount": "1",
+            "sgst_amount": "1",
+            "igst_amount": "1",
+            "place_of_supply": "Haryana",
+        }
+        codes = self.codes(
+            data, GST_STRUCTURAL_VALIDATION=False, GST_TAX_TYPE_VALIDATION=True
+        )
+        assert "igst_with_cgst_sgst" not in codes
+
+    def test_both_off_says_nothing_at_all(self):
+        data = {"cgst_amount": "1", "sgst_amount": "1", "igst_amount": "1"}
+        assert self.codes(
+            data, GST_STRUCTURAL_VALIDATION=False, GST_TAX_TYPE_VALIDATION=False
+        ) == []
+
+    def test_the_structural_half_is_on_by_default(self):
+        from django.conf import settings
+
+        assert getattr(settings, "GST_STRUCTURAL_VALIDATION", True) is True
+
+    def test_warnings_never_block_a_submission(self):
+        """Whatever these say, they are prompts. Nothing here rejects."""
+        from apps.invoices.gst import gst_tax_warnings
+
+        for w in gst_tax_warnings(
+            {"cgst_amount": "1", "sgst_amount": "1", "igst_amount": "1"},
+            self._Vendor(self.MAHARASHTRA_VENDOR),
+        ):
+            assert set(w) == {"code", "field", "title", "message"}
