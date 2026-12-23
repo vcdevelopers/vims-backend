@@ -1242,3 +1242,274 @@ class TestFinanceCanSeeWhoApproved:
         user = User.objects.create(email="noname@example.com")
         resolved = (user.get_full_name() or "").strip() or user.email
         assert resolved == "noname@example.com"
+
+
+# ---------------------------------------------------------------------------
+# VIMS point 11 + 14 — download the finance invoice view as Excel, with the
+# document links live inside it.
+# ---------------------------------------------------------------------------
+
+class TestFinanceInvoiceExcelExport:
+    """
+    Finance asked for the review screen as a workbook, with the PDF reachable
+    from the row that names it (22 Dec review, 13:12 and 16:32).
+    """
+
+    @pytest.fixture
+    def invoice_stub(self):
+        from decimal import Decimal
+
+        class _Invoice:
+            pk = 469
+            title = "HIP Cricket"
+            currency = "INR"
+            amount = Decimal("557959.00")
+            subtotal_amount = Decimal("557959.00")
+            tax_amount = Decimal("100433.00")
+            vendor_invoice_number = "26-27/00509"
+
+        return _Invoice()
+
+    @pytest.fixture
+    def payload(self):
+        from django.utils import timezone
+
+        now = timezone.now()
+        return {
+            "handoff": {
+                "id": 15,
+                "status": "sent",
+                "sent_at": now,
+                "finance_reference_id": "FIN-15",
+                "recipient_emails": ["ashutosh.pradhan@hiparks.com"],
+            },
+            "invoice": {
+                "title": "HIP Cricket",
+                "vendor_invoice_number": "26-27/00509",
+                "invoice_date": now.date(),
+                "due_date": None,
+                "po_number": "PO-77",
+                "status": "in_review",
+                "scope_node_name": "Budget 12 South - Kothur",
+                "description": "Sale of advertising space",
+                "currency": "INR",
+                "amount": "557959.00",
+            },
+            "vendor": {
+                "vendor_name": "Auto Components India",
+                "sap_vendor_id": "V10023",
+                "email": "accounts@example.com",
+                "gstin": "27AACCJ2346F2Z6",
+                "bank_account_number": "001122334455",
+                "ifsc": "HDFC0000123",
+            },
+            "documents": [
+                {
+                    "file_name": "26-27-00509.pdf",
+                    "document_type": "source_invoice",
+                    "document_group": "invoice",
+                    "uploaded_at": now,
+                    "url": "https://vims.vibecopilot.ai/media/x/26-27-00509.pdf",
+                },
+                {
+                    "file_name": "no-file.pdf",
+                    "document_type": "other",
+                    "document_group": "vendor",
+                    "uploaded_at": now,
+                    "url": None,
+                },
+            ],
+            "allocations": [
+                {
+                    "entity_name": "Horizon South",
+                    "category_name": "Marketing",
+                    "subcategory_name": "Events",
+                    "campaign_name": "CWC",
+                    "budget_name": "Budget 12 South",
+                    "amount": "557959.00",
+                    "status": "approved",
+                    "selected_approver_email": "jaidev.makhijani@hiparks.com",
+                    "note": None,
+                },
+            ],
+            "workflow": {
+                "groups": [
+                    {
+                        "name": "Approval",
+                        "steps": [
+                            {
+                                "name": "Marketing head",
+                                "status": "approved",
+                                "assigned_user_email": "ronnie.zaiwalla@hiparks.com",
+                                "acted_at": now,
+                                "note": "Fine",
+                            }
+                        ],
+                        "branches": [],
+                    }
+                ]
+            },
+            "timeline": [
+                {
+                    "event_type": "step_approved",
+                    "actor_name": "Jaidev Makhijani",
+                    "actor_email": "jaidev.makhijani@hiparks.com",
+                    "created_at": now,
+                    "metadata": {"note": "Approved"},
+                },
+                {
+                    "event_type": "instance_started",
+                    "actor_name": None,
+                    "actor_email": None,
+                    "created_at": now,
+                    "metadata": {},
+                },
+            ],
+        }
+
+    def _workbook(self, response):
+        import io
+
+        import openpyxl
+
+        return openpyxl.load_workbook(io.BytesIO(response.content))
+
+    def test_response_is_an_xlsx_attachment(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        response = build_invoice_review_workbook(payload, invoice_stub)
+        assert response["Content-Type"].endswith("spreadsheetml.sheet")
+        assert "attachment;" in response["Content-Disposition"]
+        # The invoice number makes the saved file findable; the slash in it
+        # must not reach the filename.
+        assert "Invoice-469" in response["Content-Disposition"]
+        assert "/" not in response["Content-Disposition"].split("filename=")[1]
+
+    def test_every_section_of_the_screen_is_a_sheet(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        assert wb.sheetnames == ["Invoice", "Approvals", "Split", "Documents", "Vendor"]
+
+    def test_the_pdf_link_is_clickable_in_the_workbook(self, payload, invoice_stub):
+        """VIMS point 14 — the link must be a hyperlink, not just text."""
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        ws = wb["Documents"]
+        links = {
+            ws.cell(row=row, column=1).value: ws.cell(row=row, column=5).hyperlink
+            for row in range(2, ws.max_row + 1)
+        }
+        assert links["26-27-00509.pdf"] is not None
+        assert links["26-27-00509.pdf"].target == (
+            "https://vims.vibecopilot.ai/media/x/26-27-00509.pdf"
+        )
+
+    def test_a_document_without_a_file_does_not_break_the_export(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        ws = wb["Documents"]
+        row = next(
+            r for r in range(2, ws.max_row + 1)
+            if ws.cell(row=r, column=1).value == "no-file.pdf"
+        )
+        assert ws.cell(row=row, column=5).hyperlink is None
+
+    def test_the_approver_is_named_not_only_emailed(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        text = "\n".join(
+            str(cell.value or "")
+            for row in wb["Approvals"].iter_rows()
+            for cell in row
+        )
+        assert "Jaidev Makhijani" in text
+        assert "ronnie.zaiwalla@hiparks.com" in text
+        # An event with no actor is the system acting, not a blank.
+        assert "System" in text
+
+    def test_amounts_separate_tax_from_the_budgeted_figure(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        rows = {
+            r[0].value: r[1].value
+            for r in wb["Invoice"].iter_rows(min_col=1, max_col=2)
+            if r[0].value
+        }
+        assert rows["Subtotal (excluding tax)"] == 557959
+        assert rows["Tax"] == 100433
+        assert rows["Invoice total (including tax)"] == 658392
+        assert rows["Amount applied to budget and split"] == 557959
+
+    def test_an_amount_still_carrying_tax_is_called_out(self, payload, invoice_stub):
+        """
+        The 21 invoices that stored the GST-inclusive total must not look
+        correct in an export finance reconciles against.
+        """
+        from decimal import Decimal
+
+        from apps.finance.exports import build_invoice_review_workbook
+
+        invoice_stub.amount = Decimal("658392.00")
+        payload["invoice"]["amount"] = "658392.00"
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        rows = {
+            r[0].value: r[1].value
+            for r in wb["Invoice"].iter_rows(min_col=1, max_col=2)
+            if r[0].value
+        }
+        assert "still includes tax" in (rows.get("Note") or "")
+
+    def test_a_correct_invoice_carries_no_warning_note(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        rows = {
+            r[0].value: r[1].value
+            for r in wb["Invoice"].iter_rows(min_col=1, max_col=2)
+            if r[0].value
+        }
+        assert "Note" not in rows
+
+    def test_the_split_sheet_totals_the_allocations(self, payload, invoice_stub):
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        ws = wb["Split"]
+        last = ws.max_row
+        assert ws.cell(row=last, column=1).value == "Total"
+        assert ws.cell(row=last, column=6).value == 557959
+
+    def test_an_empty_invoice_still_exports(self, invoice_stub):
+        """A fresh invoice has no split, no documents and no history."""
+        from apps.finance.exports import build_invoice_review_workbook
+
+        bare = {"handoff": {}, "invoice": {}, "vendor": None,
+                "documents": [], "allocations": [], "workflow": None, "timeline": []}
+        wb = self._workbook(build_invoice_review_workbook(bare, invoice_stub))
+        assert wb["Split"].cell(row=2, column=1).value == "This invoice has not been split yet."
+        assert wb["Documents"].cell(row=2, column=1).value == "No documents attached."
+        assert wb["Approvals"].cell(row=2, column=1).value == "No approval activity recorded yet."
+        assert wb["Vendor"].cell(row=1, column=1).value == "No vendor is linked to this invoice."
+
+    def test_timezone_aware_times_are_written_as_local_text(self, payload, invoice_stub):
+        """openpyxl refuses tz-aware datetimes - they must be formatted first."""
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        value = wb["Documents"].cell(row=2, column=4).value
+        assert isinstance(value, str) and value
+
+    def test_the_endpoint_reuses_the_finance_permission_gate(self):
+        import inspect
+
+        from apps.finance.api.views import FinanceHandoffViewSet
+
+        source = inspect.getsource(FinanceHandoffViewSet.export_excel)
+        assert "_can_current_user_act_as_finance" in source
+        assert "_build_invoice_payload" in source

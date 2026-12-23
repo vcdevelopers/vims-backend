@@ -161,6 +161,51 @@ class FinanceHandoffViewSet(viewsets.ReadOnlyModelViewSet):
 
         return Response(PublicFinanceTokenSerializer(base_data).data)
 
+    @action(detail=True, methods=["get"], url_path="export/excel")
+    def export_excel(self, request, pk=None):
+        """
+        GET /api/v1/finance/handoffs/{id}/export/excel/
+
+        The review screen as a workbook (VIMS point 11), with the documents'
+        links live in it (VIMS point 14). Same data and the same permission
+        gate as ``review`` — this only changes the format it comes out in.
+        """
+        handoff = self.get_object()
+        if not self._can_current_user_act_as_finance(handoff):
+            return self._finance_permission_denied()
+
+        if handoff.module != "invoice":
+            return Response(
+                {"detail": "Only invoice hand-offs can be exported."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload = PublicFinanceTokenView()._build_invoice_payload(handoff, request)
+        if not payload:
+            return Response(
+                {"detail": "Invoice not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        from apps.invoices.models import Invoice
+        try:
+            invoice = Invoice.objects.get(pk=handoff.subject_id)
+        except Invoice.DoesNotExist:
+            return Response(
+                {"detail": "Invoice not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            from apps.finance.exports import build_invoice_review_workbook
+        except ImportError:
+            return Response(
+                {"detail": "Excel export is unavailable on this server."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return build_invoice_review_workbook(payload, invoice)
+
     @action(detail=True, methods=["post"], url_path="approve")
     def approve(self, request, pk=None):
         """POST /api/v1/finance/handoffs/{id}/approve/"""
