@@ -1431,6 +1431,27 @@ class TestFinanceInvoiceExcelExport:
         # An event with no actor is the system acting, not a blank.
         assert "System" in text
 
+    def test_status_and_person_are_in_their_own_columns(self, payload, invoice_stub):
+        """A decision must not appear where a reader looks for a name."""
+        from apps.finance.exports import build_invoice_review_workbook
+
+        wb = self._workbook(build_invoice_review_workbook(payload, invoice_stub))
+        ws = wb["Approvals"]
+        headers = [ws.cell(row=1, column=c).value for c in range(1, 7)]
+        assert headers == ["Step / event", "Status", "Who", "Email", "When", "Note"]
+
+        rows = [
+            [ws.cell(row=r, column=c).value for c in range(1, 7)]
+            for r in range(2, ws.max_row + 1)
+        ]
+        workflow_row = next(r for r in rows if r[0] and "Marketing head" in str(r[0]))
+        assert workflow_row[1] == "Approved"
+        assert workflow_row[3] == "ronnie.zaiwalla@hiparks.com"
+
+        log_row = next(r for r in rows if r[2] == "Jaidev Makhijani")
+        assert log_row[1] in (None, "")
+        assert log_row[3] == "jaidev.makhijani@hiparks.com"
+
     def test_amounts_separate_tax_from_the_budgeted_figure(self, payload, invoice_stub):
         from apps.finance.exports import build_invoice_review_workbook
 

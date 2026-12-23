@@ -201,8 +201,11 @@ def build_invoice_review_workbook(payload: dict, invoice) -> HttpResponse:
 
     # -------------------------------------------------------------- Approvals
     ws = wb.create_sheet("Approvals")
-    _widths(ws, [30, 28, 34, 24, 46])
-    _header(ws, ["Step / event", "Who", "Email", "When", "Note"])
+    _widths(ws, [30, 16, 28, 34, 24, 46])
+    # Status and Who are separate columns: a workflow step records a decision
+    # and the address it sat with, while a log entry records a person. Putting
+    # both through one column made "Approved" look like the approver's name.
+    _header(ws, ["Step / event", "Status", "Who", "Email", "When", "Note"])
 
     workflow = payload.get("workflow") or {}
     for group in workflow.get("groups") or []:
@@ -211,6 +214,7 @@ def build_invoice_review_workbook(payload: dict, invoice) -> HttpResponse:
             ws.append([
                 f"{group_name} — {step.get('name') or ''}".strip(" —"),
                 _label(step.get("status")),
+                "",
                 step.get("assigned_user_email") or "",
                 _fmt_datetime(step.get("acted_at")),
                 step.get("note") or "",
@@ -219,6 +223,7 @@ def build_invoice_review_workbook(payload: dict, invoice) -> HttpResponse:
             ws.append([
                 f"{group_name} — {branch.get('entity_name') or 'Branch'}".strip(" —"),
                 _label(branch.get("status")),
+                "",
                 branch.get("assigned_user_email") or "",
                 _fmt_datetime(branch.get("acted_at")),
                 branch.get("note") or "",
@@ -235,6 +240,7 @@ def build_invoice_review_workbook(payload: dict, invoice) -> HttpResponse:
             note = metadata.get("note") or metadata.get("comment") or ""
             ws.append([
                 _label(entry.get("event_type")),
+                "",
                 _actor(entry) or "System",
                 entry.get("actor_email") or "",
                 _fmt_datetime(entry.get("created_at")),
@@ -244,7 +250,7 @@ def build_invoice_review_workbook(payload: dict, invoice) -> HttpResponse:
     if ws.max_row == 1:
         ws.append(["No approval activity recorded yet."])
 
-    for row in ws.iter_rows(min_row=2, min_col=5, max_col=5):
+    for row in ws.iter_rows(min_row=2, min_col=6, max_col=6):
         for cell in row:
             cell.alignment = wrap
 
