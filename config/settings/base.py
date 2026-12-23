@@ -123,6 +123,27 @@ USE_TZ = True
 STATIC_URL = "/static/"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR
+
+# Uploaded files are served through apps.core.media, which checks a signature
+# first. Overriding the storage means every FileField.url is signed, including
+# the ones added after this was written.
+STORAGES = {
+    "default": {"BACKEND": "apps.core.media.SignedMediaStorage"},
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+    },
+}
+
+# How long a file link keeps working. Long enough that a document link inside a
+# downloaded Excel export is still good days later; short enough that a link
+# which leaks does not last forever.
+MEDIA_LINK_MAX_AGE = config("MEDIA_LINK_MAX_AGE", default=7 * 24 * 60 * 60, cast=int)
+
+# nginx streams the file after Django approves it. Turn off where nginx is not
+# in front (tests, local runs) so Django serves it instead.
+MEDIA_USE_X_ACCEL_REDIRECT = config(
+    "MEDIA_USE_X_ACCEL_REDIRECT", default=True, cast=bool
+)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 AUTH_USER_MODEL = "users.User"
