@@ -88,13 +88,25 @@ class InvoiceViewSet(ModelViewSet):
         search_term = search_term.strip()
         if not search_term:
             return qs
-        return qs.filter(
+
+        matches = (
             Q(title__icontains=search_term)
             | Q(vendor_invoice_number__icontains=search_term)
             | Q(po_number__icontains=search_term)
             | Q(finance_reference_number__icontains=search_term)
             | Q(vendor__vendor_name__icontains=search_term)
         )
+
+        # The detail page identifies an invoice as "#449", so that is what
+        # people type into the search box. Accept it with or without the hash.
+        # Guarded against anything a PostgreSQL integer column cannot hold:
+        # a longer run of digits is a phone number or an invoice number, and
+        # passing it to pk= would raise rather than simply not match.
+        numeric = search_term.lstrip("#").strip()
+        if numeric.isdigit() and int(numeric) <= 2147483647:
+            matches |= Q(pk=int(numeric))
+
+        return qs.filter(matches)
 
     def _apply_quick_filter(self, qs, quick_filter: str | None):
         if not quick_filter or quick_filter == "all":
