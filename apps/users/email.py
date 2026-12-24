@@ -20,7 +20,15 @@ def send_internal_password_reset_email(
     user_name: str,
     reset_url: str,
     requested_by_name: str,
+    cc: list[str] | None = None,
 ) -> None:
+    """Send the set-your-password link to a Horizon staff account.
+
+    cc is for the case where someone else needs to see that the link went out
+    -- a manager chasing a joiner who says it never arrived. Unlike bcc the
+    recipient can see it, which is the point: it is a visible handover, not a
+    silent copy.
+    """
     safe_user_name = escape(user_name or email)
     safe_requested_by = escape(requested_by_name or "an administrator")
     safe_reset_url = escape(reset_url, quote=True)
@@ -78,6 +86,7 @@ def send_internal_password_reset_email(
         body=html_body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[email],
+        cc=[a for a in (cc or []) if a and a.lower() != (email or "").lower()] or None,
     )
     email_msg.content_subtype = "html"
     email_msg.send(fail_silently=False)

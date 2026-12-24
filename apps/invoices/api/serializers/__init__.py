@@ -40,22 +40,43 @@ class InvoiceSerializer(serializers.ModelSerializer):
     document_url = serializers.SerializerMethodField()
     document_name = serializers.SerializerMethodField()
 
-    def get_document_id(self, obj):
-        doc = obj.documents.first()
-        return doc.id if doc else None
+    def _document_ref(self, obj):
+        """The file to show for this invoice, as (id, filefield, name).
 
-    def get_document_url(self, obj):
+        An invoice raised from a vendor submission never gets an
+        InvoiceDocument of its own: the PDF the vendor uploaded stays on the
+        submission, in source_file. Nothing copies it across, so every one of
+        those invoices reported "No document attached yet" while the bill sat
+        in the system -- approvers were being asked to approve invoices they
+        could not open. Fall back to the submission's own file rather than
+        duplicating the upload.
+
+        The id is None in that case, which is harmless: the UI builds its link
+        from document_url and never reads document_id.
+        """
         doc = obj.documents.first()
         if doc and doc.file:
-            request = self.context.get("request")
-            if request:
-                return request.build_absolute_uri(doc.file.url)
-            return doc.file.url
-        return None
+            return doc.id, doc.file, (doc.file_name or None)
+
+        submission = getattr(obj, "submission", None)
+        source = getattr(submission, "source_file", None) if submission else None
+        if source:
+            return None, source, (getattr(submission, "source_file_name", None) or None)
+
+        return None, None, None
+
+    def get_document_id(self, obj):
+        return self._document_ref(obj)[0]
+
+    def get_document_url(self, obj):
+        _, file, _ = self._document_ref(obj)
+        if not file:
+            return None
+        request = self.context.get("request")
+        return request.build_absolute_uri(file.url) if request else file.url
 
     def get_document_name(self, obj):
-        doc = obj.documents.first()
-        return doc.file_name if doc else None
+        return self._document_ref(obj)[2]
 
     class Meta:
         model = Invoice
