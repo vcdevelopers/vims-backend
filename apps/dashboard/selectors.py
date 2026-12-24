@@ -264,6 +264,42 @@ def get_my_pending_tasks(user):
         .order_by("created_at")
     )
 
+    # The dashboard panel lists one row per task. Without this the rows read
+    # "Runtime Split Allocation / Runtime Split Allocation", because group_name
+    # and step_name are the same string -- so nothing on the row says which
+    # invoice it is. Fetch the invoices in one query and hand the panel the
+    # vendor and the amount.
+    invoice_ids = {
+        st.instance_group.instance.subject_id
+        for st in step_tasks
+        if st.instance_group.instance.subject_type == "invoice"
+    } | {
+        br.instance.subject_id
+        for br in branch_tasks
+        if br.instance.subject_type == "invoice"
+    }
+    invoices_by_id = {}
+    if invoice_ids:
+        from apps.invoices.models import Invoice
+
+        invoices_by_id = {
+            inv.pk: inv
+            for inv in Invoice.objects.filter(pk__in=invoice_ids).select_related("vendor")
+        }
+
+    def _invoice_context(instance):
+        """Vendor and amount for a task's invoice, blank for any other subject."""
+        if instance.subject_type != "invoice":
+            return {"vendor_name": None, "invoice_amount": None, "vendor_invoice_number": None}
+        inv = invoices_by_id.get(instance.subject_id)
+        if inv is None:
+            return {"vendor_name": None, "invoice_amount": None, "vendor_invoice_number": None}
+        return {
+            "vendor_name": inv.vendor.vendor_name if inv.vendor_id else None,
+            "invoice_amount": str(inv.amount) if inv.amount is not None else None,
+            "vendor_invoice_number": inv.vendor_invoice_number or None,
+        }
+
     result = []
 
     for st in step_tasks:
@@ -279,6 +315,7 @@ def get_my_pending_tasks(user):
             "status": st.status,
             "assignment_state": st.assignment_state,
             "created_at": st.created_at,
+            **_invoice_context(st.instance_group.instance),
         })
 
     for br in branch_tasks:
@@ -294,6 +331,7 @@ def get_my_pending_tasks(user):
             "status": br.status,
             "assignment_state": br.assignment_state,
             "created_at": br.created_at,
+            **_invoice_context(br.instance),
         })
 
     return result
