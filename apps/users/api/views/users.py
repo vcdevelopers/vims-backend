@@ -121,7 +121,12 @@ class UserViewSet(viewsets.ModelViewSet):
 
         user = self.get_object()
         try:
-            result = send_password_reset_for_user(target_user=user, requested_by=request.user)
+            raw_cc = request.data.get("cc") or []
+            if isinstance(raw_cc, str):
+                raw_cc = [raw_cc]
+            result = send_password_reset_for_user(
+                target_user=user, requested_by=request.user, cc=list(raw_cc),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
