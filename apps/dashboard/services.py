@@ -148,9 +148,18 @@ def get_invoice_control_tower_payload(invoice, user):
     if invoice.vendor_id:
         vendor_name = invoice.vendor.vendor_name
 
+    # The vendor's PDF. An invoice raised from a vendor submission has no
+    # InvoiceDocument of its own -- the upload stays on the submission, in
+    # source_file -- so without the fallback every such invoice reported "No
+    # document attached yet" and approvers could not open the bill they were
+    # approving.
+    #
+    # The previous fallback read invoice.vendor_submission, which is not a
+    # relation on Invoice (it is `submission`, the reverse of
+    # VendorInvoiceSubmission.final_invoice). getattr therefore always returned
+    # None and the branch never ran. It also looked at the submission's
+    # documents, which are empty; the file is source_file.
     doc = invoice.documents.order_by("-created_at").first()
-    if not doc and getattr(invoice, "vendor_submission", None):
-        doc = invoice.vendor_submission.documents.order_by("-created_at").first()
 
     document_id = doc.id if doc else None
     document_url = None
@@ -161,11 +170,28 @@ def get_invoice_control_tower_payload(invoice, user):
         except Exception:
             document_url = None
 
+    if document_url is None:
+        submission = getattr(invoice, "submission", None)
+        source = getattr(submission, "source_file", None) if submission else None
+        if source:
+            try:
+                document_url = source.url
+                document_name = getattr(submission, "source_file_name", None) or None
+                document_id = None
+            except Exception:
+                document_url = None
+
     invoice_header = {
         "id": invoice.id,
         "title": invoice.title,
         "status": invoice.status,
         "amount": str(invoice.amount),
+        # The header says whether the amount is before or after tax, and works
+        # it out from these two rather than assuming: invoices raised before
+        # 21 Dec 2026 hold the gross in `amount`, newer ones hold the taxable
+        # value.
+        "subtotal_amount": str(invoice.subtotal_amount) if invoice.subtotal_amount is not None else None,
+        "tax_amount": str(invoice.tax_amount) if invoice.tax_amount is not None else None,
         "currency": invoice.currency,
         "po_number": invoice.po_number or None,
         "vendor_name": vendor_name,
